@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/logo.png">
+<meta property="og:image" content="https://relay.karasevych.com/logo.png">
+<title>BetterLink — Guide</title>
+<meta name="description" content="How to use BetterLink: automatic phone-to-PC photo backup, PC-to-phone folders, and an optional self-hosted internet relay.">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #111827; --muted: #6b7280; --line: #e5e7eb;
+    --accent: #2563eb; --accent-soft: #e8effe; --green: #16a34a; --amber: #b45309; --code: #f1f3f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111318; --card: #1c1f26; --text: #f3f4f6; --muted: #9ca3af; --line: #2a2f39;
+            --accent: #7aa2ff; --accent-soft: #232c40; --green: #4ade80; --amber: #fbbf24; --code: #252a33; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 24px 80px; display: grid; grid-template-columns: 220px 1fr; gap: 40px; }
+  nav { position: sticky; top: 24px; align-self: start; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; margin-bottom: 18px; }
+  nav .logo { width: 34px; height: 34px; }
+  .hero { display: flex; align-items: center; gap: 22px; margin-bottom: 8px; }
+  .hero img { width: 84px; height: 84px; flex: none; }
+  .dl { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 26px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  .btn:hover { text-decoration: none; border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { .btn.primary { color: #0b1220; } }
+  .btn small { font-weight: 400; opacity: .8; }
+  nav ol { list-style: none; padding: 0; margin: 0; }
+  nav li a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 14.5px; }
+  nav li a:hover { background: var(--accent-soft); text-decoration: none; }
+  main { min-width: 0; }
+  h1 { font-size: 40px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .lead { color: var(--muted); font-size: 18px; margin: 0 0 28px; max-width: 60ch; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px; margin-bottom: 18px; }
+  h2 { font-size: 22px; margin: 0 0 10px; }
+  h3 { font-size: 16.5px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  ul, ol.steps { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .muted { color: var(--muted); }
+  code, kbd { background: var(--code); border-radius: 5px; padding: 1px 6px; font: 14px/1.5 Consolas, "Cascadia Code", ui-monospace, monospace; }
+  pre { background: var(--code); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font: 14px/1.5 Consolas, "Cascadia Code", ui-monospace, monospace; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 6px 0 28px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .tile b { display: block; margin-bottom: 4px; }
+  .tile span { color: var(--muted); font-size: 14.5px; }
+  .note { background: var(--accent-soft); border-radius: 10px; padding: 12px 16px; margin: 14px 0 4px; }
+  .warn { border-left: 3px solid var(--amber); padding: 4px 0 4px 14px; margin: 14px 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  details { border-top: 1px solid var(--line); padding: 10px 0; }
+  details:first-of-type { border-top: 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  footer { color: var(--muted); font-size: 14px; text-align: center; margin-top: 30px; }
+  @media (max-width: 860px) {
+    .wrap { grid-template-columns: 1fr; gap: 0; padding-top: 20px; }
+    nav { position: static; margin-bottom: 16px; }
+    nav ol { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cards { grid-template-columns: 1fr; }
+    section { padding: 20px; }
+    h1 { font-size: 32px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav aria-label="Contents">
+    <div class="brand">
+      <img class="logo" src="/logo.png" alt="" width="34" height="34">
+      BetterLink
+    </div>
+    <ol>
+      <li><a href="#start">Get started</a></li>
+      <li><a href="#daily">Everyday use</a></li>
+      <li><a href="#photos">Photos on your PC</a></li>
+      <li><a href="#push">PC → Phone</a></li>
+      <li><a href="#away">Away from home</a></li>
+      <li><a href="#relay">Host your own relay</a></li>
+      <li><a href="#privacy">Privacy &amp; security</a></li>
+      <li><a href="#help">Troubleshooting</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <div class="hero">
+      <img src="/logo.png" alt="BetterLink logo" width="84" height="84">
+      <div><h1>BetterLink guide</h1></div>
+    </div>
+    <p class="lead">BetterLink copies every new photo and video from your Android phone to your Windows PC on its own. It can also put folders from your PC onto the phone.</p>
+
+    <div class="dl">
+      <a class="btn primary" href="https://github.com/Pixtane/betterlink/releases/latest/download/BetterLink.exe">⬇ Windows <small>BetterLink.exe</small></a>
+      <a class="btn primary" href="https://github.com/Pixtane/betterlink/releases/latest/download/BetterLink.apk">⬇ Android <small>BetterLink.apk</small></a>
+      <a class="btn" href="https://github.com/Pixtane/betterlink">GitHub</a>
+      <a class="btn" href="https://github.com/Pixtane/betterlink/blob/main/docs/TECHNICAL.md">Technical guide</a>
+    </div>
+
+    <div class="cards">
+      <div class="tile"><b>Automatic</b><span>Over USB, home Wi-Fi, or (optionally) the internet. No buttons to press.</span></div>
+      <div class="tile"><b>Light</b><span>The PC part sits in the tray using a few MB of memory. The phone app never copies your media.</span></div>
+      <div class="tile"><b>Private</b><span>Everything is encrypted between your phone and your PC. Nothing goes to anyone else's cloud.</span></div>
+    </div>
+
+    <section id="start">
+      <h2>Get started</h2>
+      <ol class="steps">
+        <li><b>On the PC</b> (Windows 10 or 11): download and run <code>BetterLink.exe</code>. It installs itself for your user, with no admin rights needed. It starts with Windows and lives in the tray (bottom-right, next to the clock). Click the icon to open the window.
+          <br><span class="muted">If Windows says “Windows protected your PC”, click <i>More info → Run anyway</i>. The app isn't code-signed, but its source is <a href="https://github.com/Pixtane/betterlink">on GitHub</a>.</span></li>
+        <li><b>On the phone</b> (Android 11+): download and open <code>BetterLink.apk</code>, allowing your browser to “install unknown apps”. Open BetterLink and allow photo &amp; video access. Also allow notifications and running in the background, so backups can happen while the app is closed.</li>
+        <li><b>Pair them</b>, one of two ways:
+          <ul>
+            <li><b>USB (easiest):</b> turn on <i>USB debugging</i> in the phone's Developer options and plug it into the PC. It pairs and starts backing up by itself. The PC needs Google's <a href="https://developer.android.com/tools/releases/platform-tools" rel="noopener">platform-tools</a> (adb). Unzip them anywhere and, if BetterLink doesn't find them by itself, point to <code>adb.exe</code> under <i>Settings → Connection</i>.</li>
+            <li><b>Wi-Fi:</b> with both on the same network, open <i>Phones</i> in the PC window to see a 6-digit code. On the phone tap <i>Pair with PC</i> and enter it.</li>
+          </ul>
+        </li>
+        <li>Check that the <b>PC key</b> on the phone (e.g. <code>E755 2CE4 0639</code>) matches the one on the PC's <i>Phones</i> page. If it does, the connection is private.</li>
+      </ol>
+      <p class="muted">Your photos go into a folder per phone, for example <code>PhoneBackup/Pixel 8</code>, keeping the phone's album folders (Camera, Screenshots, WhatsApp Images…). You can change the folder under <i>Phones → Change folder</i>.</p>
+    </section>
+
+    <section id="daily">
+      <h2>Everyday use</h2>
+      <p>You don't need to do anything. The phone backs up:</p>
+      <ul>
+        <li>shortly after you take photos, when it's on Wi-Fi;</li>
+        <li>about once an hour otherwise;</li>
+        <li>immediately when you plug it into the PC with USB debugging on.</li>
+      </ul>
+      <p>Only files the PC doesn't have yet are sent, newest first. Interrupted transfers carry on where they stopped.</p>
+      <h3>Pausing</h3>
+      <p>Right-click the tray icon (or use <i>Pause</i> on the Home page) to pause for 1 hour, 4 hours, until the evening (21:00 by default, changeable in Settings), until the laptop is charging, or until a time you pick. While Windows' battery saver is on, transfers also wait, unless you turn that off in Settings.</p>
+      <h3>On the phone</h3>
+      <ul>
+        <li><b>Back up now</b> starts right away.</li>
+        <li><b>Only while charging</b> keeps the phone's battery out of it.</li>
+        <li><b>Include videos</b> can be turned off if you only want photos.</li>
+        <li><b>Latest photos</b> shows your newest shots. A green ✓ means the file is safely on the PC; tap a photo to open it.</li>
+      </ul>
+    </section>
+
+    <section id="photos">
+      <h2>Photos on your PC</h2>
+      <p>The <b>Photos &amp; videos</b> page in the PC window shows everything that was backed up, grouped by month, with previews (video previews too).</p>
+      <ul>
+        <li>Double-click (or <kbd>Enter</kbd>) opens a file in your usual viewer; right-click for <i>Show in File Explorer</i> and <i>Copy</i>.</li>
+        <li>Search by name, filter by folder, or show only photos or only videos.</li>
+        <li><kbd>Ctrl</kbd> + mouse wheel makes the previews bigger or smaller.</li>
+      </ul>
+      <p class="muted">Previews come from Windows' own thumbnail cache, so they're fast and don't use extra disk space. HEIC photos need Microsoft's free "HEIF Image Extensions" for previews.</p>
+    </section>
+
+    <section id="push">
+      <h2>PC → Phone</h2>
+      <p>Keep folders from your PC on the phone, for example a music folder, documents, or an album to show people.</p>
+      <ol class="steps">
+        <li>On the phone, under <b>From your PC</b>, tap <b>Choose folder</b> and pick (or create) where the files should go, e.g. <code>Download/From PC</code>.</li>
+        <li>On the PC, open <b>PC → Phone</b> and click <b>Add folder…</b> for each folder you want on the phone.</li>
+        <li>The next time the phone syncs over USB or home Wi-Fi, the files are copied. Sub-folders are kept.</li>
+      </ol>
+      <ul>
+        <li>New and changed files are copied. Interrupted copies resume.</li>
+        <li>It's <b>one-way and never deletes</b>: removing a file or folder on the PC leaves the phone's copy alone.</li>
+        <li>Files that came from the PC are never sent back to it as "new photos".</li>
+        <li>This doesn't use the internet relay, only USB and the same network.</li>
+      </ul>
+    </section>
+
+    <section id="away">
+      <h2>Away from home (internet relay)</h2>
+      <p>When the phone can't reach your PC directly, for example on a trip, it can still back up through a small <b>relay</b> on the internet. The relay is something you host yourself (free on Vercel, see below), or one a friend runs for you. Without a relay set up, BetterLink simply waits until you're home.</p>
+      <ul>
+        <li><b>Wi-Fi only</b>: the phone never uses mobile data for this.</li>
+        <li><b>End-to-end encrypted</b>: the relay only ever holds scrambled pieces under random IDs. It never sees names or pictures.</li>
+        <li><b>Nothing kept</b>: the PC downloads each file, checks it, saves it and deletes it from the relay right away. Anything left over is deleted after 24 hours.</li>
+        <li><b>Large files ask first</b>: files over 25 MB wait for your OK. You get a notification with <i>Send now</i>, or they go over USB/home Wi-Fi later. Change the size or turn this off in Settings on either the phone or the PC; the two stay in sync.</li>
+        <li><b>Usage</b>: both apps show this month's relay use against the free plan's limits. The PC checks for relayed files once an hour, and not at all while the phone is connected directly.</li>
+      </ul>
+      <p>To use a relay, enter its <b>URL</b> and <b>key</b> in the PC's <i>Settings → Internet relay</i> and press <i>Test</i>. The phone picks the settings up from the PC automatically the next time they're on the same network or cable. You never type them on the phone.</p>
+    </section>
+
+    <section id="relay">
+      <h2>Host your own relay</h2>
+      <p>The relay is a few tiny functions plus private file storage. Vercel's free Hobby plan is plenty for photo backups.</p>
+      <ol class="steps">
+        <li>Create a free account at <a href="https://vercel.com" rel="noopener">vercel.com</a>.</li>
+        <li>Fork <a href="https://github.com/Pixtane/betterlink">BetterLink on GitHub</a> and import it in Vercel as a new project with <b>Root Directory</b> <code>relay</code> (framework: <i>Other</i>).</li>
+        <li>In the project's <b>Storage</b> tab, create a <b>Blob</b> store, choose <b>Private</b>, and connect it to the project.</li>
+        <li>In <b>Settings → Environment Variables</b> add:
+          <table>
+            <tr><th>Name</th><th>Value</th></tr>
+            <tr><td><code>RELAY_KEY</code></td><td>A long random password, 32+ characters. You'll paste it into the PC app.</td></tr>
+            <tr><td><code>CRON_SECRET</code></td><td>Another random string. Used by the daily clean-up.</td></tr>
+          </table>
+          Generate one in PowerShell:
+<pre>[Convert]::ToBase64String((1..32 | % { Get-Random -Max 256 }) -as [byte[]])</pre>
+        </li>
+        <li>Deploy. Optionally add your own domain under <b>Settings → Domains</b>.</li>
+        <li>In the BetterLink PC app: <i>Settings → Internet relay</i>, enter the URL (e.g. <code>https://your-project.vercel.app</code>) and <code>RELAY_KEY</code>, then press <b>Test</b>. It should say <i>Relay OK</i>.</li>
+      </ol>
+      <div class="note"><b>Your relay is only yours.</b> Every request must carry your key, and a request without it is refused. Someone who knows your relay's address but not the key can't store, read or delete anything. Keep the key private, and change it (in Vercel and then in the PC app) if it ever leaks.</div>
+      <h3>Different plan?</h3>
+      <p class="muted">The usage numbers compare against Hobby's monthly limits (1 GB storage, 2,000 advanced and 10,000 simple operations, 10 GB transfer). If your plan is different, set <code>LIMIT_STORAGE_BYTES</code>, <code>LIMIT_ADVANCED_OPS</code>, <code>LIMIT_SIMPLE_OPS</code> and <code>LIMIT_TRANSFER_BYTES</code> in the project's environment variables.</p>
+    </section>
+
+    <section id="privacy">
+      <h2>Privacy &amp; security</h2>
+      <ul>
+        <li><b>Phone ↔ PC</b> is always encrypted (TLS). The phone remembers your PC's key (certificate pinning), so another computer can't pretend to be it.</li>
+        <li><b>Through a relay</b>, files are additionally encrypted with a secret only your phone and PC share (AES-256 + HMAC). The relay operator can't open them, even if it's not you.</li>
+        <li>The PC accepts files only from phones paired with it. Pairing codes work once and expire after 10 minutes. Wrong codes are slowed down.</li>
+        <li>No accounts, no analytics, no ads. Settings stay on your devices.</li>
+      </ul>
+    </section>
+
+    <section id="help">
+      <h2>Troubleshooting</h2>
+      <details><summary>The phone says “PC not reachable”.</summary>
+        <p>Make sure BetterLink is running on the PC (tray icon) and both devices are on the same Wi-Fi. Some public and university networks block devices from seeing each other. Use USB there, or set up a relay. Also allow BetterLink through the Windows firewall if Windows asked.</p></details>
+      <details><summary>USB doesn't start a backup.</summary>
+        <p>USB debugging must be on, and the phone must have accepted “Allow USB debugging” for this PC. Check that <i>Settings → Connection</i> in the PC app shows the path to <code>adb.exe</code> (from Google's platform-tools). Use the tray menu's <i>Sync phone over USB now</i> to retry.</p></details>
+      <details><summary>Backups stopped while the phone is in my pocket.</summary>
+        <p>Android may stop background apps. On the phone, tap <i>Allow running in background</i> if it's shown. Some brands also have their own battery settings that need BetterLink set to “No restrictions”.</p></details>
+      <details><summary>The keys on the phone and PC don't match.</summary>
+        <p>Don't continue on that network. Pair again over USB, which is always safe.</p></details>
+      <details><summary>I moved the backup folder.</summary>
+        <p>Point BetterLink at the new place under <i>Phones → Change folder</i>. Files already there are recognised and not copied again.</p></details>
+      <details><summary>Can I back up more than one phone?</summary>
+        <p>Yes. Pair each phone the same way. Each one gets its own folder, its own PC → Phone folders and its own relay space, and they can send at the same time.</p></details>
+      <details><summary>How do I uninstall or update?</summary>
+        <p>To update, download the newer <code>BetterLink.exe</code> and run it; your settings stay. To uninstall, use <i>Settings → Uninstall</i> in the PC app. Your backups are never touched. On the phone, uninstall the app as usual.</p></details>
+      <details><summary>Something got deleted on the phone. Is it deleted on the PC?</summary>
+        <p>No. BetterLink only adds to your backup; it never deletes or overwrites files on the PC.</p></details>
+    </section>
+
+    <footer>BetterLink · <a href="https://github.com/Pixtane/betterlink">GitHub</a> · <a href="https://github.com/Pixtane/betterlink/blob/main/docs/TECHNICAL.md">Technical guide</a> · <a href="https://github.com/Pixtane/betterlink/releases">Releases</a><br>This page is the same for everyone. Your relay URL and key are only ever stored in your own apps.</footer>
+  </main>
+</div>
+</body>
+</html>

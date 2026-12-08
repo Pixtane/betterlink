@@ -1,0 +1,280 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        android:paddingTop="24dp"
+        android:paddingBottom="24dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="BetterLink"
+            android:textColor="@color/text"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginBottom="18dp"
+            android:text="Your photos &amp; videos, safely on your PC"
+            android:textColor="@color/muted"
+            android:textSize="14sp" />
+
+        <!-- permissions (hidden when all granted) -->
+        <LinearLayout android:id="@+id/permCard" style="@style/Card">
+            <TextView style="@style/CardTitle" android:text="Needs your OK" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:text="BetterLink only reads your photos and videos to send them to your PC. Nothing is copied inside the app."
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+            <Button android:id="@+id/permMedia" style="@style/Primary" android:text="Allow photo &amp; video access" />
+            <Button android:id="@+id/permNotif" style="@style/Secondary" android:layout_marginTop="8dp" android:text="Allow notifications" />
+            <Button android:id="@+id/permBattery" style="@style/Secondary" android:layout_marginTop="8dp" android:text="Allow running in background" />
+        </LinearLayout>
+
+        <!-- status -->
+        <LinearLayout style="@style/Card">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <View
+                    android:id="@+id/dot"
+                    android:layout_width="12dp"
+                    android:layout_height="12dp"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/dot" />
+                <TextView
+                    android:id="@+id/status"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textColor="@color/text"
+                    android:textSize="21sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+            <TextView
+                android:id="@+id/detail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="22dp"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+            <ProgressBar
+                android:id="@+id/progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:max="100"
+                android:progressTint="@color/accent"
+                android:visibility="gone" />
+            <Button
+                android:id="@+id/syncNow"
+                style="@style/Primary"
+                android:layout_marginTop="16dp"
+                android:text="Back up now" />
+        </LinearLayout>
+
+        <!-- large files waiting (internet only) -->
+        <LinearLayout android:id="@+id/heldCard" style="@style/Card" android:visibility="gone">
+            <TextView style="@style/CardTitle" android:text="Large files waiting" />
+            <TextView
+                android:id="@+id/heldText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/text"
+                android:textSize="15sp" />
+            <Button
+                android:id="@+id/approve"
+                style="@style/Primary"
+                android:layout_marginTop="12dp"
+                android:text="Send over internet now" />
+        </LinearLayout>
+
+        <!-- recent photos with backup state -->
+        <LinearLayout android:id="@+id/recentCard" style="@style/Card" android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <TextView style="@style/CardTitle" android:layout_width="0dp" android:layout_weight="1" android:text="Latest photos" />
+                <TextView
+                    android:id="@+id/recentLegend"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
+                <LinearLayout
+                    android:id="@+id/recent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- computer -->
+        <LinearLayout style="@style/Card">
+            <TextView style="@style/CardTitle" android:text="Your PC" />
+            <TextView
+                android:id="@+id/pc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/text"
+                android:textSize="16sp" />
+            <TextView
+                android:id="@+id/pcSub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+            <Button
+                android:id="@+id/pair"
+                style="@style/Secondary"
+                android:layout_marginTop="12dp"
+                android:text="Pair with PC" />
+        </LinearLayout>
+
+        <!-- PC -> phone -->
+        <LinearLayout android:id="@+id/pullCard" style="@style/Card">
+            <TextView style="@style/CardTitle" android:text="From your PC" />
+            <TextView
+                android:id="@+id/pullText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/text"
+                android:textSize="15sp" />
+            <TextView
+                android:id="@+id/pullSub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+                <Button
+                    android:id="@+id/pullChoose"
+                    style="@style/Secondary"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:text="Choose folder" />
+                <Button
+                    android:id="@+id/pullOpen"
+                    style="@style/Secondary"
+                    android:layout_width="0dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="Open folder" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- backup settings -->
+        <LinearLayout style="@style/Card">
+            <TextView style="@style/CardTitle" android:text="Backup settings" />
+            <Switch android:id="@+id/videos" style="@style/Row" android:text="Include videos" />
+            <Switch android:id="@+id/onlyCharging" style="@style/Row" android:text="Only while charging" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Backs up on Wi-Fi shortly after you take photos, about hourly otherwise, and right away over USB. Your PC can pause it any time."
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- internet backup (only when the PC has a relay) -->
+        <LinearLayout android:id="@+id/relayBox" style="@style/Card">
+            <TextView style="@style/CardTitle" android:text="Away from home" />
+            <Switch android:id="@+id/relayOn" style="@style/Row" android:text="Back up over the internet" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:text="Wi-Fi only, never mobile data. End-to-end encrypted; the relay deletes each file once your PC has it."
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+            <Switch android:id="@+id/limitOn" style="@style/Row" android:text="Ask before sending large files" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Large means over (MB)"
+                    android:textColor="@color/text"
+                    android:textSize="16sp" />
+                <EditText
+                    android:id="@+id/limitMb"
+                    android:layout_width="88dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="end"
+                    android:imeOptions="actionDone"
+                    android:inputType="number"
+                    android:maxLength="6"
+                    android:textColor="@color/text" />
+            </LinearLayout>
+            <TextView
+                android:id="@+id/relayStats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_horizontal"
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/guide"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackground"
+                android:padding="12dp"
+                android:text="Help &amp; guide"
+                android:textColor="@color/accent"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/recheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackground"
+                android:padding="12dp"
+                android:text="Re-check all files"
+                android:textColor="@color/accent"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

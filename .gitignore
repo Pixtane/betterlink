@@ -1,0 +1,12 @@
+# build output (published as release assets instead)
+windows/bin/
+android/build/
+android/*.apk
+android/*.idsig
+# local tools / secrets — never commit
+*.keystore
+*.jks
+.env*
+.vercel/
+node_modules/
+__pycache__/
