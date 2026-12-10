@@ -8,6 +8,15 @@ using System.Windows.Forms;
 
 // Without this, the runtime treats the exe as a .NET 4.0 app and uses legacy TLS/DPI quirks.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
+// File version info: Windows shows these in Startup apps, Task Manager and file properties.
+[assembly: AssemblyTitle("BetterLink")]
+[assembly: AssemblyProduct("BetterLink")]
+[assembly: AssemblyCompany("Pixtane")]
+[assembly: AssemblyDescription("Phone to PC photo backup")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Pixtane")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 
 namespace BetterLink
 {
