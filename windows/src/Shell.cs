@@ -163,7 +163,8 @@ namespace BetterLink
     /// </summary>
     sealed class ThumbLoader : IDisposable
     {
-        readonly int size, capacity;
+        readonly int size;
+        public volatile int Capacity;
         readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Bitmap>>> map = new Dictionary<string, LinkedListNode<KeyValuePair<string, Bitmap>>>(StringComparer.OrdinalIgnoreCase);
         readonly LinkedList<KeyValuePair<string, Bitmap>> lru = new LinkedList<KeyValuePair<string, Bitmap>>();
         readonly LinkedList<string> queue = new LinkedList<string>();
@@ -179,7 +180,7 @@ namespace BetterLink
 
         public ThumbLoader(int size, int capacity)
         {
-            this.size = size; this.capacity = capacity;
+            this.size = size; Capacity = capacity;
             thread = new Thread(Run, 256 * 1024) { IsBackground = true, Name = "thumbs" };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
@@ -218,14 +219,14 @@ namespace BetterLink
                 if (next == null) { wake.WaitOne(); continue; }
                 Bitmap b = null;
                 try { b = Shell.Thumbnail(next, size); } catch { }
-                if (disposed) { if (b != null) b.Dispose(); return; }
                 lock (gate)
                 {
+                    if (disposed) { if (b != null) b.Dispose(); return; }
                     if (b == null) failed.Add(next);
                     else
                     {
                         map[next] = lru.AddFirst(new KeyValuePair<string, Bitmap>(next, b));
-                        while (lru.Count > capacity)
+                        while (lru.Count > Capacity)
                         {
                             var last = lru.Last;
                             lru.RemoveLast();

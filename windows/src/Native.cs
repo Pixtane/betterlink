@@ -25,6 +25,16 @@ namespace BetterLink
         [DllImport("kernel32.dll")]
         static extern IntPtr GetCurrentProcess();
 
+        [DllImport("kernel32.dll")]
+        static extern bool SetHandleInformation(IntPtr handle, int mask, int flags);
+
+        /// <summary>Keep a socket out of child processes. adb leaves a server running that would otherwise hold our
+        /// ports open after BetterLink exits, so the next start couldn't listen.</summary>
+        public static void NoInherit(System.Net.Sockets.Socket s)
+        {
+            try { SetHandleInformation(s.Handle, 1 /* HANDLE_FLAG_INHERIT */, 0); } catch { }
+        }
+
         [DllImport("user32.dll")]
         public static extern bool DestroyIcon(IntPtr handle);
 

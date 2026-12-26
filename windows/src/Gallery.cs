@@ -43,11 +43,12 @@ namespace BetterLink
                         bool video;
                         if (!IsMedia(fi.Extension, out video)) continue;
                         var f = (FileInfo)fi;
-                        list.Add(new MediaItem
+                        try { list.Add(new MediaItem
                         {
                             Path = f.FullName, Name = f.Name, Video = video, Size = f.Length, Time = f.LastWriteTime, Device = d.Name,
                             Folder = f.DirectoryName.Length > d.Dest.TrimEnd('\\').Length ? f.DirectoryName.Substring(d.Dest.TrimEnd('\\').Length + 1) : ""
-                        });
+                        }); }
+                        catch (Exception e) when (e is IOException || e is ArgumentException || e is NotSupportedException) { } // vanished or odd path: skip it
                     }
                 }
             }
@@ -92,8 +93,8 @@ namespace BetterLink
             thumbs = new ThumbLoader(Ui.S(256), 260) { StillWanted = p => wanted.Contains(p) };
             thumbs.Loaded += p =>
             {
-                if (System.Threading.Interlocked.Exchange(ref invalidateQueued, 1) == 1 || !IsHandleCreated) return;
-                try { BeginInvoke((Action)(() => { invalidateQueued = 0; Invalidate(); })); } catch { }
+                if (!IsHandleCreated || System.Threading.Interlocked.Exchange(ref invalidateQueued, 1) == 1) return;
+                try { BeginInvoke((Action)(() => { invalidateQueued = 0; Invalidate(); })); } catch { invalidateQueued = 0; }
             };
         }
 
@@ -197,6 +198,7 @@ namespace BetterLink
                 }
             }
             wanted = vis;
+            thumbs.Capacity = Math.Max(260, vis.Count + 60); // a cache smaller than the screen would reload forever
             // prefetch just off-screen first: the loader takes the newest request first, so visible tiles (requested while drawing) win
             foreach (var p in toRequest) thumbs.Get(p);
             foreach (var r in rows)
@@ -317,7 +319,8 @@ namespace BetterLink
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (items.Count == 0) return;
-            int s = Math.Max(0, selected);
+            int s = selected;
+            if (s < 0 && (e.KeyCode == Keys.Right || e.KeyCode == Keys.Down || e.KeyCode == Keys.Left || e.KeyCode == Keys.Up)) { Select(0); return; }
             switch (e.KeyCode)
             {
                 case Keys.Right: Select(Math.Min(items.Count - 1, s + 1)); break;
@@ -337,10 +340,16 @@ namespace BetterLink
             m.Items.Add("Open", null, (s, e) => it.Open());
             m.Items.Add("Show in File Explorer", null, (s, e) => it.Reveal());
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("Copy", null, (s, e) => { var c = new StringCollection { it.Path }; Clipboard.SetFileDropList(c); });
-            m.Items.Add("Copy path", null, (s, e) => Clipboard.SetText(it.Path));
+            m.Items.Add("Copy", null, (s, e) => { var c = new StringCollection { it.Path }; ToClipboard(() => Clipboard.SetFileDropList(c)); });
+            m.Items.Add("Copy path", null, (s, e) => ToClipboard(() => Clipboard.SetText(it.Path)));
             m.Closed += (s, e) => BeginInvoke((Action)m.Dispose);
             m.Show(this, p);
+        }
+
+        // another program can be holding the clipboard: that must not bring the app down
+        static void ToClipboard(Action copy)
+        {
+            try { copy(); } catch (System.Runtime.InteropServices.ExternalException) { System.Media.SystemSounds.Beep.Play(); }
         }
 
         protected override void Dispose(bool disposing)

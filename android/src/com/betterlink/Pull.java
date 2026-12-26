@@ -51,6 +51,18 @@ final class Pull {
         return i >= 0 ? id.substring(i + 1) : id;
     }
 
+    /** Whether a photo library entry (volume + relative path) lies in the picked folder. */
+    static boolean isInside(Uri tree, String volume, String relPath) {
+        if (relPath == null) return false;
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        if (id.startsWith("raw:/storage/emulated/0/")) id = "primary:" + id.substring("raw:/storage/emulated/0/".length()); // picked under "Downloads"
+        int i = id.indexOf(':');
+        if (i < 0) return false;
+        String vol = id.substring(0, i), dir = id.substring(i + 1);
+        boolean sameVolume = vol.equals("primary") ? "external_primary".equals(volume) : vol.equalsIgnoreCase(volume);
+        return sameVolume && (dir.isEmpty() || relPath.regionMatches(true, 0, dir + "/", 0, dir.length() + 1));
+    }
+
     /** Returns number of files copied; -1 if the PC is paused. */
     int run(Net.Pc pc, String token, Progress p) throws IOException {
         String dest = label(tree);
@@ -75,7 +87,7 @@ final class Pull {
         String root = DocumentsContract.getTreeDocumentId(tree);
         int done = 0;
         long got = 0;
-        for (String[] f : todo) {
+        try { for (String[] f : todo) {
             if (p.stopped()) break;
             String rel = f[0];
             long size = Long.parseLong(f[1]);
@@ -83,56 +95,73 @@ final class Pull {
             int slash = rel.lastIndexOf('/');
             String dirId = dir(root, slash < 0 ? "" : rel.substring(0, slash));
             String name = rel.substring(slash + 1);
-            if (dirId == null || !fetch(pc, token, rel, dirId, name, size)) continue;
+            if (dirId == null || !fetch(pc, token, f, dirId, name, size, p)) continue;
             have.put(rel, f[1] + "\t" + f[2]);
             done++;
             got += size;
             sp.edit().putInt("pullPending", todo.size() - done).apply();
             if (done % 20 == 0) saveIndex(have);
-        }
-        saveIndex(have);
+        } } finally { saveIndex(have); } // also after a lost connection: what was copied stays copied
         return done;
     }
 
     // ---------------- one file ----------------
-    private boolean fetch(Net.Pc pc, String token, String rel, String dirId, String name, long size) throws IOException {
-        String partName = name + ".blpart";
+    /** f = {relative path, size, mtime}. False: this file didn't work, go on with the next. Throws if the PC is gone. */
+    private boolean fetch(Net.Pc pc, String token, String[] f, String dirId, String name, long size, Progress p) throws IOException {
+        String partName = name + ".blpart", version = f[0] + "\t" + f[1] + "\t" + f[2];
         String[] part = child(dirId, partName);
-        String partId = part != null ? part[0] : create(dirId, "application/octet-stream", partName);
-        if (partId == null) return false;
-        long off = part != null ? Long.parseLong(part[1]) : 0;
+        // resume only a partial of this very version: the start of an old file with the end of a new one would be garbage
+        long off = part != null && version.equals(sp.getString("pullPart", "")) ? Long.parseLong(part[1]) : 0;
         if (off > size) off = 0;
 
         HttpURLConnection c = Net.open(pc.base() + "/push/file", "GET", token, 120000);
-        Uri partUri = DocumentsContract.buildDocumentUriUsingTree(tree, partId);
+        String partId;
         try {
-            c.setRequestProperty("X-Path", Net.enc(rel));
+            c.setRequestProperty("X-Path", Net.enc(f[0]));
             c.setRequestProperty("X-Offset", String.valueOf(off));
             int code = c.getResponseCode();
-            if (code == 404) return false;              // gone from the PC meanwhile
-            if (code != 200) throw new IOException("PC error " + code);
-            try (ParcelFileDescriptor pfd = cr.openFileDescriptor(partUri, off > 0 ? "wa" : "wt");
-                 InputStream in = c.getInputStream()) {
-                if (pfd == null) return false;
-                try (FileOutputStream out = new FileOutputStream(pfd.getFileDescriptor())) {
-                    byte[] buf = new byte[128 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    out.getFD().sync();
+            if (code == 503 || code == 401) throw new IOException("PC answered " + code);
+            if (code != 200) return false;              // gone from the PC meanwhile, or in use there
+            partId = part != null ? part[0] : create(dirId, "application/octet-stream", partName);
+            if (partId == null) return false;
+            sp.edit().putString("pullPart", version).apply();
+            long have = off;
+            ParcelFileDescriptor pfd;
+            try { pfd = cr.openFileDescriptor(DocumentsContract.buildDocumentUriUsingTree(tree, partId), off > 0 ? "wa" : "wt"); }
+            catch (java.io.FileNotFoundException | IllegalArgumentException | IllegalStateException e) { return false; }
+            if (pfd == null) return false;
+            try (ParcelFileDescriptor open = pfd; InputStream in = c.getInputStream();
+                 FileOutputStream out = new FileOutputStream(open.getFileDescriptor())) {
+                byte[] buf = new byte[128 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    have += n;
+                    if (p.stopped()) throw new IOException("stopped"); // the partial is kept
                 }
+                out.getFD().sync();
             }
+            Map<String, String[]> kids = children.get(dirId);
+            if (kids != null) kids.put(partName, new String[]{partId, String.valueOf(have)});
+            if (have != size) { sp.edit().remove("pullPart").apply(); return false; } // changed on the PC while copying: next time from the start
         } finally {
             c.disconnect();
         }
         // complete → replace any older copy and give it its real name
-        String[] old = child(dirId, name);
-        if (old != null) DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, old[0]));
-        Uri renamed = DocumentsContract.renameDocument(cr, partUri, name);
-        Map<String, String[]> kids = children.get(dirId);
-        if (kids != null) {
-            kids.remove(partName);
-            kids.put(name, new String[]{renamed != null ? DocumentsContract.getDocumentId(renamed) : partId, String.valueOf(size)});
+        try {
+            String[] old = child(dirId, name);
+            if (old != null) DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, old[0]));
+            Uri renamed = DocumentsContract.renameDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, partId), name);
+            Map<String, String[]> kids = children.get(dirId);
+            if (kids != null) {
+                kids.remove(partName);
+                kids.put(name, new String[]{renamed != null ? DocumentsContract.getDocumentId(renamed) : partId, String.valueOf(size)});
+            }
+        } catch (java.io.FileNotFoundException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
+            children.remove(dirId); // read this folder again when needed
+            return false; // the finished partial stays and is renamed next time
         }
+        sp.edit().remove("pullPart").apply();
         return true;
     }
 
@@ -158,6 +187,8 @@ final class Pull {
             Uri u = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
             try (Cursor c = cr.query(u, new String[]{Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE}, null, null, null)) {
                 while (c != null && c.moveToNext()) kids.put(c.getString(1), new String[]{c.getString(0), String.valueOf(c.getLong(2))});
+            } catch (SecurityException e) {
+                throw e; // access to the folder was taken away: the app asks for it again
             } catch (Exception ignored) { }
             children.put(parentId, kids);
         }
@@ -177,6 +208,8 @@ final class Pull {
             Map<String, String[]> kids = children.get(parentId);
             if (kids != null) kids.put(name, new String[]{id, "0"});
             return id;
+        } catch (SecurityException e) {
+            throw e;
         } catch (Exception e) {
             return null;
         }
@@ -202,9 +235,12 @@ final class Pull {
     private void saveIndex(Map<String, String> m) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : m.entrySet()) sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
-        try (FileOutputStream o = new FileOutputStream(indexFile())) {
+        File tmp = new File(indexFile().getPath() + ".tmp");
+        try (FileOutputStream o = new FileOutputStream(tmp)) {
             o.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ignored) { }
+        } catch (IOException e) { return; }
+        //noinspection ResultOfMethodCallIgnored
+        tmp.renameTo(indexFile());
         sp.edit().putString("pulledTree", tree.toString()).putInt("pulledFiles", m.size()).apply();
     }
 }

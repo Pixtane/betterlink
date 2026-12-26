@@ -17,11 +17,15 @@ final class LongSet {
     private int extraN;
     private final File file;
 
-    LongSet(File f) {
+    LongSet(File f) { this(f, false); }
+
+    /** startEmpty: ignore what's in the file; save() then replaces it. */
+    LongSet(File f, boolean startEmpty) {
         file = f;
-        if (!f.exists()) return;
+        if (startEmpty || !f.exists()) return;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f)))) {
             int n = in.readInt();
+            if (n < 0 || n > f.length() / 8) throw new IOException("damaged");
             long[] a = new long[n];
             for (int i = 0; i < n; i++) a[i] = in.readLong();
             sorted = a;

@@ -48,7 +48,7 @@ One process, started with Windows as `BetterLink.exe --tray`. A named mutex keep
 
 - **Engine** (`Engine.cs`): state machine (Idle / Syncing / Paused / Blocked). It accepts transfers only when it isn't paused and battery saver is off (that check can be turned off). Pause options: for 1 h or 4 h, until the evening (default 21:00), until on AC, or until a custom time.
 - **Server** (`Server.cs`): a small HTTP/1.1 server over `SslStream` (TLS 1.2/1.3) on TCP 47800, with a thread per connection. It answers UDP 47801 discovery broadcasts with its name, id and port.
-- **USB** (`Adb.cs`): runs on `WM_DEVICECHANGE`, debounced, with no polling. For each `adb devices` serial that has the app installed it runs `adb reverse tcp:47800 tcp:47800`, then broadcasts `com.betterlink.PAIR` (token, PC id, name, certificate fingerprint, port) and `com.betterlink.SYNC` to the app's receiver. adb comes from Settings, `%LOCALAPPDATA%\Android\Sdk\platform-tools`, or `PATH`.
+- **USB** (`Adb.cs`): runs on `WM_DEVICECHANGE`, debounced, with no polling. Phones are recognised by their hardware serial (`ro.serialno`), so USB and wireless debugging count as the same phone. For each connected phone that has the app installed it runs `adb reverse tcp:47800 tcp:47800`, then broadcasts `com.betterlink.PAIR` (token, PC id, name, certificate fingerprint, port) and `com.betterlink.SYNC` to the app's receiver. adb comes from Settings, `%LOCALAPPDATA%\Android\Sdk\platform-tools`, or `PATH`.
 - **Store** (`Store.cs`): per-device index of `name + size` for everything already in that phone's folder, refreshed lazily. Uploads land in `<device folder>\.betterlink\partial\` and are renamed into `<device folder>\<album>\` when complete.
 - **Relay client** (`Relay.cs`): see [Internet relay](#internet-relay).
 - **Window** (`MainForm.cs`, `UI.cs`, `Gallery.cs`, `Shell.cs`): created only when opened and disposed on close, followed by a working-set trim.
@@ -75,9 +75,9 @@ All requests are HTTPS on port 47800 and carry `X-Token: <device token>`, except
 | Endpoint | Direction | Purpose |
 |---|---|---|
 | `POST /pair` | phone → PC | `X-Code` (6 digits), `X-Device` (name) and optionally `X-Token-Hash` (SHA-256 of a previous token, so re-pairing keeps the same record). Returns `token \n pcId \n pcName \n certFingerprint`. |
-| `POST /hello` | phone → PC | Handshake (see below). |
-| `POST /check` | phone → PC | Body: one candidate file per line (album, name, size). Returns the subset the PC doesn't have, with the byte offset of any partial file. |
-| `POST /upload` | phone → PC | Headers describe the file (`X-Name`, `X-Bucket` = album, `X-Size`, `X-Offset`, `X-Mtime`). Body is the raw bytes from that offset, streamed. |
+| `GET /hello` | phone → PC | Handshake (see below). |
+| `POST /check` | phone → PC | Body: one candidate file per line (album, name, size). Returns the subset the PC doesn't have, with the byte offset of any partial file (`-1` = album excluded on the PC, only with `X-Skip: 1`). `X-Fresh: 1` makes the PC re-read the folder first. `503` with a reason if the backup folder is unavailable or full. |
+| `PUT /upload` | phone → PC | Headers describe the file (`X-Name`, `X-Bucket` = album, `X-Size`, `X-Offset`, `X-Mtime`). Body is the raw bytes from that offset, streamed. |
 | `POST /end` | phone → PC | Ends the session (notification on the PC). |
 | `GET /push/list` | phone → PC | `X-Push-Dest` (the folder label on the phone). Returns `rel\tsize\tmtimeMs` lines for the PC → Phone folders, or 503 while paused. |
 | `GET /push/file` | phone → PC | `X-Path` (URL-encoded), `X-Offset`. Returns the file bytes from that offset. |
@@ -109,7 +109,7 @@ The relay URL and key reach the phone only over this pinned TLS channel. The pho
 
 1. `/hello`: if the PC isn't accepting (paused, battery saver), stop.
 2. Query MediaStore once (images, plus videos if enabled), skipping folders the PC excludes and the PC → Phone folder.
-3. Drop files already confirmed by this PC (`synced-<pcId>.bin`, a set of 64-bit file hashes, 8 bytes per file).
+3. Drop files already confirmed by this PC (`synced-<pcId>.bin`, a set of 64-bit file hashes, 8 bytes per file). **Back up now** and **Re-check all files** skip this step, so files deleted on the PC are found and sent again. Automatic runs never do that.
 4. If `MediaStore.getGeneration()` hasn't changed since the last complete pass, stop. This makes an idle check almost free.
 5. `/check` the rest. The PC answers by **file name + size anywhere in that phone's folder**, so files copied over manually aren't sent again.
 6. Upload the missing files, newest first, streamed straight from `ContentResolver` to the socket, resuming from the PC's partial offset. Originals are read with `setRequireOriginal`, so GPS EXIF is kept.
@@ -117,7 +117,7 @@ The relay URL and key reach the phone only over this pinned TLS channel. The pho
 ## PC → Phone sync
 
 - On the phone, the user picks a SAF tree (`ACTION_OPEN_DOCUMENT_TREE`, persistable permission). On the PC, they pick folders per phone.
-- The phone keeps `pulled-<pcId>.tsv` (`rel → size\tmtime`) and fetches only new or changed files into `<name>.blpart`. It resumes by the part file's length, then deletes any old copy and renames the part.
+- The phone keeps `pulled-<pcId>.tsv` (`rel → size\tmtime`) and fetches only new or changed files into `<name>.blpart`. It resumes by the part file's length, but only if the PC still has the same version (size and date), then deletes any old copy and renames the part.
 - The PC confines paths to the chosen roots: the full path must start with `root + "\"`. It skips hidden and system files, dot-files, `desktop.ini`, `Thumbs.db` and reparse points.
 - Sync is one-way and never deletes. It runs over USB / LAN only, never through the relay.
 - The destination folder is excluded from the phone's backup scan, so these files never bounce back to the PC.

@@ -17,14 +17,15 @@ namespace BetterLink
         public static Dictionary<string, string> Roots(Device d)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in d.PushFolders)
             {
-                if (!Directory.Exists(f)) continue;
                 string name = Store.SafeName(Path.GetFileName(f.TrimEnd('\\', '/')));
                 if (name.Length == 0) name = "Folder";
                 string n = name;
-                for (int i = 2; map.ContainsKey(n); i++) n = name + " (" + i + ")";
-                map[n] = Path.GetFullPath(f);
+                for (int i = 2; !taken.Add(n); i++) n = name + " (" + i + ")";
+                // a folder that is offline keeps its name, so another "Photos" never takes its place on the phone
+                if (Directory.Exists(f)) map[n] = Path.GetFullPath(f);
             }
             return map;
         }

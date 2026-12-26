@@ -17,6 +17,9 @@ namespace BetterLink
 
         public DestIndex(string root) { this.root = root; }
 
+        static readonly System.Text.RegularExpressions.Regex Numbered =
+            new System.Text.RegularExpressions.Regex(@"^(.+) \(\d+\)(\.[^.]*)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         static string Key(string name, long size) { return name + "|" + size; }
 
         public void EnsureFresh(TimeSpan maxAge)
@@ -43,7 +46,14 @@ namespace BetterLink
                         if (d.Name == Store.WorkDirName) continue;
                         Scan(d, s);
                     }
-                    else s.Add(Key(fi.Name, ((FileInfo)fi).Length));
+                    else
+                    {
+                        long size = ((FileInfo)fi).Length;
+                        s.Add(Key(fi.Name, size));
+                        // saved as "name (2).jpg" because another "name.jpg" was there: the phone still calls it "name.jpg"
+                        var m = Numbered.Match(fi.Name);
+                        if (m.Success) s.Add(Key(m.Groups[1].Value + m.Groups[2].Value, size));
+                    }
                 }
             }
             catch { }
@@ -79,7 +89,20 @@ namespace BetterLink
             foreach (var ch in s.Trim()) sb.Append(bad.Contains(ch) ? '_' : ch);
             var r = sb.ToString().TrimEnd('.', ' ');
             if (r.Length == 0 || r == "..") r = "_";
+            if (Array.IndexOf(Reserved, r.Split('.')[0].TrimEnd().ToUpperInvariant()) >= 0) r = "_" + r; // "CON.jpg" can't be created
             return r;
+        }
+
+        static readonly string[] Reserved = "CON PRN AUX NUL COM1 COM2 COM3 COM4 COM5 COM6 COM7 COM8 COM9 LPT1 LPT2 LPT3 LPT4 LPT5 LPT6 LPT7 LPT8 LPT9".Split(' ');
+
+        /// <summary>Why nothing can be saved in this backup folder right now (drive unplugged, full), or null if it's fine.</summary>
+        public static string Problem(string dest)
+        {
+            try { Directory.CreateDirectory(dest); }
+            catch (Exception) { return "Backup folder isn't available: " + dest; }
+            try { if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace < 20 * 1024 * 1024) return "Backup drive is full"; }
+            catch (Exception) { } // network share: no size to check
+            return null;
         }
 
         public static string PartialPath(string dest, string bucket, string name, long size)
@@ -114,6 +137,7 @@ namespace BetterLink
             Directory.CreateDirectory(dir);
             string fname = SafeName(name);
             string target = Path.Combine(dir, fname);
+            if (new FileInfo(partPath).Length != size) throw new IOException("incomplete file");
             int n = 1;
             while (File.Exists(target))
             {

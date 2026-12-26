@@ -41,12 +41,29 @@ namespace BetterLink
             };
             using (var p = Process.Start(psi))
             {
-                var outTask = p.StandardOutput.ReadToEndAsync();
-                p.StandardError.ReadToEndAsync();
+                // Collect line by line: an adb server started by this command can keep the pipe open for good,
+                // so waiting for the end of the output could hang.
+                var sb = new System.Text.StringBuilder();
+                var end = new ManualResetEvent(false);
+                p.OutputDataReceived += (s, e) => { if (e.Data == null) end.Set(); else lock (sb) sb.Append(e.Data).Append('\n'); };
+                p.ErrorDataReceived += (s, e) => { };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
                 if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } return ""; }
-                return outTask.Result;
+                end.WaitOne(1000);
+                lock (sb) return sb.ToString();
             }
         }
+
+        /// <summary>The phone's own serial number: the same over USB and wireless debugging, unlike adb's connection name.</summary>
+        static string HardwareSerial(string adb, string connection)
+        {
+            if (connection.StartsWith("emulator-")) return connection; // all emulators report the same number
+            var sn = Run(adb, "-s \"" + connection + "\" shell getprop ro.serialno").Trim();
+            return sn.Length == 0 || sn == "unknown" ? connection : sn;
+        }
+
+        static bool IsWireless(string connection) { return connection.Contains("._tcp") || connection.Contains(":"); }
 
         /// <summary>Debounced trigger (USB plug events arrive in bursts).</summary>
         public static void Trigger(int delayMs = 2500)
@@ -74,19 +91,24 @@ namespace BetterLink
                     if (p.Length == 2 && p[1] == "device") serials.Add(p[0]);
                 }
                 Connected = serials;
-                foreach (var s in serials)
+                var seen = new HashSet<string>();
+                foreach (var name in serials.OrderBy(IsWireless)) // cable first, if one phone is connected both ways
                 {
+                    string s = "\"" + name + "\"";
                     if (!Run(adb, "-s " + s + " shell pm path " + Pkg).Contains("package:")) continue;
-                    var dev = Engine.Cfg.FindBySerial(s);
+                    string hw = HardwareSerial(adb, name);
+                    if (!seen.Add(hw)) continue;
+                    var dev = Engine.Cfg.FindBySerial(hw, name);
+                    if (dev != null && dev.AdbSerial != hw) { dev.AdbSerial = hw; Engine.Cfg.Save(); }
                     if (dev == null)
                     {
                         var model = Run(adb, "-s " + s + " shell getprop ro.product.model").Trim();
                         // paired over Wi-Fi before? If exactly one such phone has this model, it's this one.
                         var wifiOnly = Engine.Cfg.Devices.Where(x => x.AdbSerial.Length == 0 && string.Equals(x.Name, model, StringComparison.OrdinalIgnoreCase)).ToList();
-                        if (model.Length > 0 && wifiOnly.Count == 1) { dev = wifiOnly[0]; dev.AdbSerial = s; Engine.Cfg.Save(); }
-                        else { dev = Engine.Cfg.AddDevice(model.Length > 0 ? model : s, s); Engine.Paired(dev); }
+                        if (model.Length > 0 && wifiOnly.Count == 1) { dev = wifiOnly[0]; dev.AdbSerial = hw; Engine.Cfg.Save(); }
+                        else { dev = Engine.Cfg.AddDevice(model.Length > 0 ? model : hw, hw); Engine.Paired(dev); }
                     }
-                    int port = Engine.Cfg.Port;
+                    int port = Server.Port;
                     Run(adb, "-s " + s + " reverse tcp:" + port + " tcp:" + port);
                     var pcName = Environment.MachineName.Replace("'", "");
                     Run(adb, "-s " + s + " shell am broadcast -a com.betterlink.PAIR -n " + Pkg + "/.AdbReceiver" +

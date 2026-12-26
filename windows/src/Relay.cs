@@ -126,7 +126,7 @@ namespace BetterLink
             }
             public override string ToString() { return Month + "," + Bytes + "," + Simple + "," + Adv; }
         }
-        static string ThisMonth { get { return DateTime.UtcNow.ToString("yyyy-MM"); } }
+        static string ThisMonth { get { return DateTime.UtcNow.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture); } }
         static readonly object usageLock = new object();
 
         static void Count(bool advanced, long bytes)
@@ -151,7 +151,6 @@ namespace BetterLink
             return !string.IsNullOrEmpty(stats) && long.TryParse(stats.Split(',')[0], out t) ? t : 0;
         }
 
-        /// <summary>One line for the UI: this month's relay use and the relay's limits (if a check has run).</summary>
         /// <summary>Decimal units, as the hosting plan states its limits (1 GB = 1,000,000,000 bytes).</summary>
         static string Dec(long b)
         {
@@ -161,6 +160,7 @@ namespace BetterLink
             return (b / 1e9).ToString("0.##") + " GB";
         }
 
+        /// <summary>For the UI: this month's relay use and the relay's limits (if a check has run).</summary>
         public static string Summary()
         {
             var pc = Usage.Parse(Engine.Cfg.RelayUsagePc);
@@ -197,11 +197,13 @@ namespace BetterLink
             c.Save();
         }
 
+        static readonly object idLock = new object();
+
         /// <summary>Make sure each phone has a relay id + secret (sent to it on its next local contact).</summary>
         public static void EnsureIds()
         {
             bool changed = false;
-            foreach (var d in Engine.Cfg.Devices)
+            lock (idLock) foreach (var d in Engine.Cfg.Devices)
             {
                 if (string.IsNullOrEmpty(d.RelayId)) { d.RelayId = Guid.NewGuid().ToString("N").Substring(0, 20); changed = true; }
                 if (string.IsNullOrEmpty(d.RelaySecret)) { d.RelaySecret = Convert.ToBase64String(E2E.NewSecret()); changed = true; }
@@ -264,14 +266,14 @@ namespace BetterLink
         static void Poll(bool force)
         {
             if (!Configured || !Engine.Accepting) return;
-            var now = DateTime.UtcNow;
-            // forced (pause ended / settings saved) still waits 10 min between checks
-            if (now - lastCheck < (force ? TimeSpan.FromMinutes(10) : Every - TimeSpan.FromMinutes(1))) return;
-            var remote = Engine.Cfg.Devices.Where(d => !IsLocal(d)).ToList();
-            if (remote.Count == 0) { LastStatus = "Relay idle — phone is connected directly"; return; }
             if (Interlocked.Exchange(ref running, 1) == 1) return;
+            DateTime now = DateTime.UtcNow, before = lastCheck;
+            // forced (pause ended / settings saved) still waits 10 min between checks
             try
             {
+                if (now - lastCheck < (force ? TimeSpan.FromMinutes(10) : Every - TimeSpan.FromMinutes(1))) return;
+                var remote = Engine.Cfg.Devices.Where(d => !IsLocal(d)).ToList();
+                if (remote.Count == 0) { LastStatus = "Relay idle — phone is connected directly"; return; }
                 lastCheck = now;
                 EnsureIds();
                 foreach (var d in remote)
@@ -279,17 +281,28 @@ namespace BetterLink
                     if (!Engine.Accepting) break;
                     // cheap check first: the phone drops a "flag" after each file it relays
                     if (Call("GET", "/api/blob", d.RelayId + "/flag") == null) continue;
-                    Call("DELETE", "/api/blob", d.RelayId + "/flag");
-                    Drain(d);
+                    Call("DELETE", "/api/blob", d.RelayId + "/flag"); // first, so a file sent meanwhile raises it again
+                    bool all = false;
+                    try { all = Drain(d); }
+                    finally
+                    {
+                        // interrupted (pause, no network, disk full): put it back, or these files wait until the phone sends more
+                        if (!all) try { Call("PUT", "/api/blob", d.RelayId + "/flag", new byte[] { 49 }); } catch { }
+                    }
                 }
                 LastStatus = "Relay checked " + DateTime.Now.ToString("HH:mm");
                 MaybeFetchStats();
             }
-            catch (Exception e) { LastStatus = "Relay unreachable: " + e.Message; }
-            finally { Interlocked.Exchange(ref running, 0); Engine.Cfg.Save(); }
+            catch (Exception e)
+            {
+                LastStatus = (e is WebException ? "Relay unreachable: " : "Relay: ") + e.Message;
+                lastCheck = now - Every + TimeSpan.FromMinutes(10); // try again in about 10 minutes, not in an hour
+            }
+            finally { if (lastCheck != before) Engine.Cfg.Save(); Interlocked.Exchange(ref running, 0); }
         }
 
-        static void Drain(Device d)
+        /// <summary>Fetches everything waiting for this PC. False if it stopped early and should be tried again.</summary>
+        static bool Drain(Device d)
         {
             var listing = Encoding.UTF8.GetString(Call("GET", "/api/list", d.RelayId + "/") ?? new byte[0]);
             var files = new Dictionary<string, List<string>>();
@@ -303,46 +316,64 @@ namespace BetterLink
             }
             var secret = Convert.FromBase64String(d.RelaySecret);
             var ready = files.Where(f => f.Value.Contains("m")).ToList(); // meta is written last = upload complete
-            if (ready.Count == 0) return;
+            if (ready.Count == 0) return true;
+            var problem = Store.Problem(d.Dest);
+            if (problem != null) throw new IOException(problem);
             Engine.SessionChecked(d, ready.Count, 0);
             var ix = Store.Index(d.Dest);
             ix.EnsureFresh(TimeSpan.FromMinutes(2));
 
-            foreach (var f in ready)
+            try
             {
-                if (!Engine.Accepting) break;
-                string fileId = f.Key, prefix = d.RelayId + "/" + fileId + "/";
-                var meta = Encoding.UTF8.GetString(E2E.Open(secret, fileId + "/m", Call("GET", "/api/blob", prefix + "m"))).Split('\t');
-                string bucket = meta[0], name = meta[1];
-                long size = long.Parse(meta[2]), mtime = long.Parse(meta[3]);
-                int nParts = int.Parse(meta[4]);
-
-                if (!ix.Has(Store.SafeName(name), size) && !Engine.Cfg.IsExcluded(bucket))
+                foreach (var f in ready)
                 {
-                    var part = Store.PartialPath(d.Dest, bucket, name, size);
-                    using (var fs = new FileStream(part, FileMode.Create, FileAccess.Write))
-                    {
-                        for (int i = 0; i < nParts; i++)
-                        {
-                            var blob = Call("GET", "/api/blob", prefix + i);
-                            if (blob == null) throw new IOException("missing part " + i);
-                            var plain = E2E.Open(secret, fileId + "/" + i, blob);
-                            fs.Write(plain, 0, plain.Length);
-                            Engine.Progress(name, plain.Length);
-                        }
-                    }
-                    if (new FileInfo(part).Length != size) { File.Delete(part); throw new IOException("size mismatch for " + name); }
-                    Store.Commit(d.Dest, part, bucket, name, size, mtime);
-                    ix.Add(Store.SafeName(name), size);
-                    Store.AppendHistory(d.Name + " (internet)", bucket, name, size);
-                    Engine.FileDone(d, size);
+                    if (!Engine.Accepting) return false;
+                    // a damaged file (missing part, wrong key) is left alone: the relay deletes it within a day or two and the phone sends it again
+                    try { Fetch(d, secret, ix, f.Key); }
+                    catch (Exception e) when (e is CryptographicException || e is InvalidDataException || e is FormatException || e is IndexOutOfRangeException || e is OverflowException) { }
                 }
-                // saved (or already had it): wipe it from the relay right away, leave a receipt for the phone
-                Call("DELETE", "/api/blob", prefix);
-                Call("PUT", "/api/blob", d.RelayId + "/done/" + fileId, new byte[] { 49 });
             }
-            Engine.Cfg.RelayDirty = true;
-            Engine.EndSession();
+            finally
+            {
+                Engine.Cfg.RelayDirty = true;
+                Engine.EndSession(d);
+            }
+            return true;
+        }
+
+        static void Fetch(Device d, byte[] secret, DestIndex ix, string fileId)
+        {
+            string prefix = d.RelayId + "/" + fileId + "/";
+            var metaBlob = Call("GET", "/api/blob", prefix + "m");
+            if (metaBlob == null) throw new InvalidDataException("gone from the relay");
+            var meta = Encoding.UTF8.GetString(E2E.Open(secret, fileId + "/m", metaBlob)).Split('\t');
+            string bucket = meta[0], name = meta[1];
+            long size = long.Parse(meta[2]), mtime = long.Parse(meta[3]);
+            int nParts = int.Parse(meta[4]);
+
+            if (!ix.Has(Store.SafeName(name), size) && !Engine.Cfg.IsExcluded(bucket))
+            {
+                var part = Store.PartialPath(d.Dest, bucket, name, size);
+                using (var fs = new FileStream(part, FileMode.Create, FileAccess.Write))
+                {
+                    for (int i = 0; i < nParts; i++)
+                    {
+                        var blob = Call("GET", "/api/blob", prefix + i);
+                        if (blob == null) throw new InvalidDataException("missing part " + i);
+                        var plain = E2E.Open(secret, fileId + "/" + i, blob);
+                        fs.Write(plain, 0, plain.Length);
+                        Engine.Progress(d, name, plain.Length);
+                    }
+                }
+                if (new FileInfo(part).Length != size) { File.Delete(part); throw new InvalidDataException("size mismatch for " + name); }
+                Store.Commit(d.Dest, part, bucket, name, size, mtime);
+                ix.Add(Store.SafeName(name), size);
+                Store.AppendHistory(d.Name + " (internet)", bucket, name, size);
+                Engine.FileDone(d, size);
+            }
+            // saved (or already had it): wipe it from the relay right away, leave a receipt for the phone
+            Call("DELETE", "/api/blob", prefix);
+            Call("PUT", "/api/blob", d.RelayId + "/done/" + fileId, new byte[] { 49 });
         }
     }
 }

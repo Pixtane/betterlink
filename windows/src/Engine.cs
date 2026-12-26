@@ -23,7 +23,10 @@ namespace BetterLink
         public static string SessFile = "";
         public static DateTime SessLast = DateTime.MinValue;
         public static bool SessActive;
-        static readonly System.Collections.Generic.HashSet<string> sessNames = new System.Collections.Generic.HashSet<string>();
+        /// <summary>One phone's share of the current session (several can send at once).</summary>
+        sealed class Part { public int Total, Done; public long BytesTotal, BytesDone; public DateTime Last; public bool Ended; }
+        static readonly System.Collections.Generic.Dictionary<Device, Part> parts = new System.Collections.Generic.Dictionary<Device, Part>();
+        const int IdleSeconds = 45;
         static bool wasAccepting = true;
 
         public static void Init()
@@ -76,7 +79,7 @@ namespace BetterLink
             get
             {
                 if (IsPaused) return EngineState.Paused;
-                if (BlockedBySaver) return EngineState.Blocked;
+                if (BlockedBySaver || Server.Down) return EngineState.Blocked;
                 if (SessActive) return EngineState.Syncing;
                 return EngineState.Idle;
             }
@@ -88,6 +91,7 @@ namespace BetterLink
             {
                 var r = Reason;
                 if (r.Length > 0) return r;
+                if (Server.Down) return "Phones can't connect";
                 if (SessActive)
                 {
                     lock (gate)
@@ -150,9 +154,10 @@ namespace BetterLink
         /// <summary>Called periodically (every 30 s) from the UI thread.</summary>
         public static void Tick()
         {
+            Server.EnsureStarted();
             RefreshPower();
             bool end = false;
-            lock (gate) if (SessActive && (DateTime.Now - SessLast).TotalSeconds > 45) end = true;
+            lock (gate) if (SessActive && (DateTime.Now - SessLast).TotalSeconds > IdleSeconds) end = true;
             if (end) EndSession();
         }
 
@@ -164,22 +169,46 @@ namespace BetterLink
         }
 
         // ---- session tracking (called from server threads) ----
+        static Part PartOf(Device d)
+        {
+            Part p;
+            if (!parts.TryGetValue(d, out p)) parts[d] = p = new Part();
+            p.Last = SessLast = DateTime.Now;
+            p.Ended = false;
+            return p;
+        }
+
+        // totals shown in the UI = all phones of this session together
+        static void Sum()
+        {
+            int t = 0, n = 0; long bt = 0, bd = 0;
+            foreach (var p in parts.Values) { t += p.Total; n += p.Done; bt += p.BytesTotal; bd += p.BytesDone; }
+            SessTotal = t; SessDone = n; SessBytesTotal = bt; SessBytesDone = bd;
+            foreach (var d in parts.Keys) SessDevice = parts.Count == 1 ? d.Name : parts.Count + " phones";
+        }
+
         public static void SessionChecked(Device d, int needed, long neededBytes)
         {
             lock (gate)
             {
-                if (!SessActive)
-                {
-                    SessActive = true; sessNames.Clear();
-                    SessTotal = 0; SessDone = 0; SessBytesTotal = 0; SessBytesDone = 0;
-                }
-                // several phones can send at once: one combined session, counts add up
-                sessNames.Add(d.Name);
-                SessDevice = sessNames.Count == 1 ? d.Name : sessNames.Count + " phones";
-                SessTotal += needed; SessBytesTotal += neededBytes;
-                SessLast = DateTime.Now;
+                SessActive = true;
+                var p = PartOf(d);
+                p.Total += needed; p.BytesTotal += neededBytes;
+                Sum();
             }
             Raise();
+        }
+
+        /// <summary>The phone starts over (e.g. after a dropped connection): what it still had to send will be counted again.</summary>
+        public static void NewPass(Device d)
+        {
+            lock (gate)
+            {
+                Part p;
+                if (!SessActive || !parts.TryGetValue(d, out p)) return;
+                p.Total = p.Done; p.BytesTotal = p.BytesDone;
+                Sum();
+            }
         }
 
         public static void Touch(Device d)
@@ -187,28 +216,43 @@ namespace BetterLink
             d.LastSeen = DateTime.Now;
         }
 
-        public static void Progress(string file, long deltaBytes)
+        public static void Progress(Device d, string file, long deltaBytes)
         {
-            lock (gate) { SessFile = file; SessBytesDone += deltaBytes; SessLast = DateTime.Now; }
+            lock (gate) { SessFile = file; if (SessActive) { PartOf(d).BytesDone += deltaBytes; Sum(); } }
             Raise();
         }
 
         public static void FileDone(Device d, long size)
         {
-            lock (gate) { SessDone++; SessLast = DateTime.Now; }
-            d.Files++; d.Bytes += size;
+            lock (gate)
+            {
+                SessActive = true; // the session may have timed out during one long file
+                var p = PartOf(d);
+                p.Done++; if (p.Total < p.Done) p.Total = p.Done;
+                Sum();
+                d.Files++; d.Bytes += size;
+            }
             Cfg.LastSync = DateTime.Now;
             Raise();
         }
 
-        public static void EndSession()
+        /// <summary>This phone is done (null = everyone). The session ends when no other phone is still sending.</summary>
+        public static void EndSession(Device d = null)
         {
             int done; string dev; long bytes;
             lock (gate)
             {
                 if (!SessActive) return;
+                if (d != null)
+                {
+                    Part mine;
+                    if (parts.TryGetValue(d, out mine)) mine.Ended = true;
+                    foreach (var p in parts.Values)
+                        if (!p.Ended && (DateTime.Now - p.Last).TotalSeconds <= IdleSeconds) return;
+                }
                 SessActive = false;
                 done = SessDone; dev = SessDevice; bytes = SessBytesDone;
+                parts.Clear();
                 SessTotal = SessDone = 0; SessBytesTotal = SessBytesDone = 0; SessFile = "";
             }
             if (done > 0)

@@ -7,8 +7,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.widget.ProgressBar;
@@ -22,7 +24,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
 import java.util.List;
 
 public class MainActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
@@ -39,15 +40,20 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
     private EditText limitMb;
     private long shownLimitAt = -1;
 
+    private boolean showingLimit;
+
     private void showLimit() {
         shownLimitAt = sp.getLong("relayLimitAt", 0);
         boolean on = sp.getBoolean("relayLimitOn", true);
+        showingLimit = true; // setChecked calls the listener, which would save the old text as the user's newest choice
+        limitMb.setText(String.valueOf(sp.getInt("relayLimitMB", 25)));
         limitOn.setChecked(on);
         limitMb.setEnabled(on);
-        limitMb.setText(String.valueOf(sp.getInt("relayLimitMB", 25)));
+        showingLimit = false;
     }
 
     private void saveLimit() {
+        if (showingLimit) return;
         int mb;
         try { mb = Integer.parseInt(limitMb.getText().toString().trim()); } catch (NumberFormatException e) { mb = 0; }
         if (mb < 1) { limitMb.setText(String.valueOf(sp.getInt("relayLimitMB", 25))); return; }
@@ -92,18 +98,17 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         permBattery = findViewById(R.id.permBattery);
 
         findViewById(R.id.syncNow).setOnClickListener(v -> {
-            sp.edit().putBoolean("clean", false).putString("status", "Starting…").apply();
+            // someone who presses this wants to be sure: compare with what is really on the PC now
+            sp.edit().putBoolean("clean", false).putBoolean("recheck", true).apply();
+            if (!Syncer.RUNNING.get()) sp.edit().putString("status", "Starting…").apply();
             Jobs.now(this);
         });
         findViewById(R.id.pair).setOnClickListener(v -> pairDialog());
         findViewById(R.id.recheck).setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setMessage("Forget which files were already confirmed and ask the PC about every photo and video again? Nothing is re-sent unless the PC is missing it.")
+                .setMessage("Ask the PC about every photo and video again? Only files the PC is missing are sent, including ones deleted there since.")
                 .setPositiveButton("Re-check", (d, w) -> {
-                    File dir = getFilesDir();
-                    File[] fs = dir.listFiles();
-                    if (fs != null) for (File f : fs) if (f.getName().startsWith("synced-")) //noinspection ResultOfMethodCallIgnored
-                        f.delete();
-                    sp.edit().putBoolean("clean", false).apply();
+                    // the list of confirmed files stays until the PC answers: away from home everything would go over the internet again
+                    sp.edit().putBoolean("clean", false).putBoolean("recheck", true).apply();
                     Jobs.now(this);
                 })
                 .setNegativeButton("Cancel", null).show());
@@ -131,9 +136,10 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
             Toast.makeText(this, "Sending over the internet…", Toast.LENGTH_SHORT).show();
         });
 
-        permMedia.setOnClickListener(v -> requestPermissions(new String[]{
-                Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.ACCESS_MEDIA_LOCATION}, 1));
-        permNotif.setOnClickListener(v -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2));
+        permMedia.setOnClickListener(v -> ask(1, Build.VERSION.SDK_INT >= 33
+                ? new String[]{Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.ACCESS_MEDIA_LOCATION}
+                : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION})); // Android 11 and 12
+        permNotif.setOnClickListener(v -> ask(2, Manifest.permission.POST_NOTIFICATIONS));
         permBattery.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
@@ -148,6 +154,11 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
     protected void onResume() {
         super.onResume();
         sp.registerOnSharedPreferenceChangeListener(this);
+        // the system ended the app in the middle of a backup: don't show it as still running
+        if (!Syncer.RUNNING.get() && sp.contains("progress")) {
+            new Syncer(this).cancelNotification();
+            sp.edit().putString("status", "Paused — will resume").apply();
+        }
         render();
     }
 
@@ -155,6 +166,7 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
     protected void onPause() {
         super.onPause();
         sp.unregisterOnSharedPreferenceChangeListener(this);
+        if (limitMb.hasFocus()) saveLimit(); // typed, then left the app without pressing Done
     }
 
     @Override
@@ -183,9 +195,22 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         Jobs.now(this);
     }
 
+    private long askedAt;
+
+    private void ask(int code, String... permissions) {
+        askedAt = SystemClock.elapsedRealtime();
+        requestPermissions(permissions, code);
+    }
+
     @Override
     public void onRequestPermissionsResult(int code, String[] p, int[] r) {
         render();
+        // after two refusals Android answers "no" at once without asking: only the system settings can change it then
+        boolean granted = r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted && r.length > 0 && SystemClock.elapsedRealtime() - askedAt < 400) {
+            Toast.makeText(this, "Allow it under Permissions", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        }
         if (code == 1 && Syncer.hasMediaPermission(this)) Jobs.now(this);
     }
 
@@ -211,7 +236,7 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         progress.setVisibility(pct >= 0 ? View.VISIBLE : View.GONE);
         if (pct >= 0) progress.setProgress(pct);
         int dotColor = !paired ? 0xFF9CA3AF : pct >= 0 ? 0xFF16A34A
-                : st.contains("pause") || st.contains("not reachable") || st.contains("again") || st.contains("Needs") ? 0xFFD97706 : getColor(R.color.accent);
+                : st.toLowerCase(java.util.Locale.ROOT).matches("(?s).*(pause|not reachable|again|needs|error|battery saver|isn't available|drive is full|interrupted|lost).*") ? 0xFFD97706 : getColor(R.color.accent);
         dot.getBackground().setTint(dotColor);
 
         String via = sp.getString("via", "");
@@ -261,7 +286,7 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         }
 
         boolean media = Syncer.hasMediaPermission(this);
-        boolean notif = granted(Manifest.permission.POST_NOTIFICATIONS);
+        boolean notif = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS); // older Android doesn't ask
         boolean battery = getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
         permMedia.setVisibility(media ? View.GONE : View.VISIBLE);
         permNotif.setVisibility(notif ? View.GONE : View.VISIBLE);
@@ -285,7 +310,7 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
     }
 
     private void showRecent(List<Syncer.Recent> items, List<android.graphics.Bitmap> thumbs, int px) {
-        if (isFinishing()) return;
+        if (isFinishing() || isDestroyed()) return;
         recent.removeAllViews();
         findViewById(R.id.recentCard).setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         int done = 0;
@@ -332,7 +357,15 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         Toast.makeText(this, "Looking for BetterLink on your network…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             List<Net.Pc> found = Net.discover(this);
-            runOnUiThread(() -> showPairForm(found.isEmpty() ? null : found.get(0)));
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return; // left the app while it was looking
+                if (found.size() < 2) { showPairForm(found.isEmpty() ? null : found.get(0)); return; }
+                String[] names = new String[found.size()];
+                for (int i = 0; i < names.length; i++) names[i] = found.get(i).name + "  (" + found.get(i).host + ")";
+                new AlertDialog.Builder(this).setTitle("Which PC?")
+                        .setItems(names, (d, i) -> showPairForm(found.get(i)))
+                        .setNegativeButton("Cancel", null).show();
+            });
         }).start();
     }
 
@@ -350,24 +383,29 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         host.setHint("PC address (e.g. 192.168.1.20)");
         host.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         if (pcFound != null) host.setText(pcFound.host);
-        host.setVisibility(pcFound != null ? View.GONE : View.VISIBLE);
         box.addView(host);
         EditText code = new EditText(this);
         code.setHint("Pairing code");
         code.setInputType(InputType.TYPE_CLASS_NUMBER);
         box.addView(code);
 
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Pair with PC")
                 .setView(box)
-                .setPositiveButton("Pair", (dlg, w) -> {
-                    String h = host.getText().toString().trim();
-                    int port = pcFound != null ? pcFound.port : Net.DEFAULT_PORT;
-                    String c = code.getText().toString().replace(" ", "").trim();
-                    new Thread(() -> doPair(h, port, c)).start();
-                })
+                .setPositiveButton("Pair", null)
                 .setNegativeButton("Cancel", null)
                 .show();
+        // own listener, so the form stays open when something is missing
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:https?://)?([A-Za-z0-9._-]+)(?::([0-9]{1,5}))?/?").matcher(host.getText().toString().trim());
+            if (!m.matches()) { host.setError("Enter the PC's address, e.g. 192.168.1.20"); host.requestFocus(); return; }
+            String c = code.getText().toString().replaceAll("[^0-9]", "");
+            if (c.length() != 6) { code.setError("Enter the 6-digit code from the PC"); code.requestFocus(); return; }
+            String h = m.group(1);
+            int port = m.group(2) != null ? Integer.parseInt(m.group(2)) : pcFound != null ? pcFound.port : Net.DEFAULT_PORT;
+            dlg.dismiss();
+            new Thread(() -> doPair(h, port, c)).start();
+        });
     }
 
     /** Lets the PC recognise this phone when it pairs again, without sending the token itself. */
@@ -392,7 +430,10 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
                 String[] a = r.body.split("\n");
                 if (fp.isEmpty() || (a.length > 3 && !a[3].trim().equalsIgnoreCase(fp)))
                     throw new java.io.IOException("certificate mismatch — someone may be intercepting; pair over USB");
-                sp.edit().putString("token", a[0]).putString("pcId", a[1]).putString("pcName", a[2]).putString("fp", fp)
+                if (a.length < 3) throw new java.io.IOException("unexpected answer");
+                SharedPreferences.Editor e = sp.edit();
+                if (!a[0].equals(sp.getString("token", "")) || !a[1].equals(sp.getString("pcId", ""))) Jobs.forgetRelayProgress(this, e);
+                e.putString("token", a[0]).putString("pcId", a[1]).putString("pcName", a[2]).putString("fp", fp)
                         .putString("host", host).putInt("port", port).putBoolean("clean", false)
                         .putString("status", "Paired with " + a[2]).apply();
                 Jobs.scheduleAll(this);

@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Pixtane")]
 [assembly: AssemblyDescription("Phone to PC photo backup")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Pixtane")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2")]
 
 namespace BetterLink
 {
@@ -84,10 +84,15 @@ namespace BetterLink
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Engine.Init();
+                try { Engine.Init(); }
+                catch (Exception e)
+                {
+                    MessageBox.Show("BetterLink can't read its settings in " + Config.Dir + ":\n" + e.Message + "\n\nNothing was changed. Close programs that may be using the file and start BetterLink again.", "BetterLink");
+                    return;
+                }
                 try { Tls.Init(); }
-                catch (Exception e) { MessageBox.Show("BetterLink could not create its encryption certificate:\n" + e.Message, "BetterLink"); return; }
-                Server.Start();
+                catch (Exception e) { MessageBox.Show("BetterLink could not open or create its encryption certificate:\n" + e.Message, "BetterLink"); return; }
+                Server.EnsureStarted();
                 Relay.Start();
                 var app = new TrayApp(!trayOnly);
                 if (trayOnly) Native.TrimMemory();

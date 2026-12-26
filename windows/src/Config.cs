@@ -18,9 +18,9 @@ namespace BetterLink
         public long Bytes;
         public string RelayId = "";
         public string RelaySecret = "";
-        public string RelayUsage = "";
-        public List<string> PushFolders = new List<string>(); // PC folders copied to this phone (PC -> phone)
-        public string PushDest = "";    // folder the phone saves them in, as the phone reported it ("" = not chosen yet)  // this phone's relay usage this month, as it last reported: "yyyy-MM,bytes,simpleOps,advancedOps"
+        public string RelayUsage = "";  // this phone's relay usage this month, as it last reported: "yyyy-MM,bytes,simpleOps,advancedOps"
+        public volatile List<string> PushFolders = new List<string>(); // PC folders copied to this phone (PC -> phone). Never changed in place: replace the list
+        public string PushDest = "";    // folder the phone saves them in, as the phone reported it ("" = not chosen yet)
     }
 
     class Config
@@ -49,7 +49,8 @@ namespace BetterLink
         public string PcId = "";
         public DateTime LastSync = DateTime.MinValue;
         public int LastSyncFiles;
-        public List<Device> Devices = new List<Device>();
+        /// <summary>Read from many threads, so it is never changed in place: AddDevice/RemoveDevice put a new list here.</summary>
+        public volatile List<Device> Devices = new List<Device>();
 
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BetterLink");
         static string FilePath { get { return Path.Combine(Dir, "config.ini"); } }
@@ -88,9 +89,15 @@ namespace BetterLink
                         BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(d.Token))).Replace("-", ""), StringComparison.OrdinalIgnoreCase));
         }
 
-        public Device FindBySerial(string serial)
+        /// <summary>
+        /// The phone with this hardware serial. Older versions stored the adb connection name instead, which differs
+        /// between USB ("1A2B3C4D5E") and wireless debugging ("adb-1A2B3C4D5E-AbCdEf._adb-tls-connect._tcp").
+        /// </summary>
+        public Device FindBySerial(string hardware, string connection)
         {
-            lock (Lock) return Devices.FirstOrDefault(d => d.AdbSerial == serial);
+            var all = Devices;
+            return all.FirstOrDefault(d => d.AdbSerial == hardware)
+                ?? all.FirstOrDefault(d => d.AdbSerial.Length > 0 && (d.AdbSerial == connection || d.AdbSerial.StartsWith("adb-" + hardware + "-", StringComparison.Ordinal)));
         }
 
         public Device AddDevice(string name, string serial)
@@ -109,7 +116,7 @@ namespace BetterLink
                     n = baseName + " (" + i + ")";
                 d.Name = n;
                 d.Dest = Path.Combine(BackupRoot, Store.SafeName(n));
-                Devices.Add(d);
+                Devices = new List<Device>(Devices) { d };
             }
             Save();
             return d;
@@ -117,7 +124,7 @@ namespace BetterLink
 
         public void RemoveDevice(Device d)
         {
-            lock (Lock) Devices.Remove(d);
+            lock (Lock) Devices = Devices.Where(x => x != d).ToList();
             Save();
         }
 
@@ -131,18 +138,49 @@ namespace BetterLink
         static string E(string s) { return Uri.EscapeDataString(s ?? ""); }
         static string U(string s) { return Uri.UnescapeDataString(s ?? ""); }
 
+        static string BackupPath { get { return FilePath + ".bak"; } }
+
+        /// <summary>Reads a file that another program (antivirus, backup) may hold for a moment. Throws if it stays unreadable.</summary>
+        internal static byte[] ReadPatiently(string path)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { return File.ReadAllBytes(path); }
+                catch (Exception e) when (i < 10 && !(e is FileNotFoundException) && (e is IOException || e is UnauthorizedAccessException)) { System.Threading.Thread.Sleep(200); }
+            }
+        }
+
+        /// <summary>Throws if a settings file exists but can't be read: starting with defaults would unpair every phone.</summary>
         public static Config Load()
         {
-            var c = new Config();
-            try
+            Config c = null;
+            if (File.Exists(FilePath)) c = Parse(Encoding.UTF8.GetString(ReadPatiently(FilePath)));
+            // missing or emptied (power loss while saving): use the previous copy
+            if ((c == null || c.PcId.Length == 0) && File.Exists(BackupPath))
             {
-                if (File.Exists(FilePath))
+                var b = Parse(Encoding.UTF8.GetString(ReadPatiently(BackupPath)));
+                if (b.PcId.Length > 0) c = b;
+            }
+            if (c == null) c = new Config();
+            if (c.Port <= 0 || c.Port > 65535) c.Port = 47800;
+            if (c.RelayLimitMB < 1) c.RelayLimitMB = 25;
+            if (c.EveningHour < 0 || c.EveningHour > 23) c.EveningHour = 21;
+            if (c.EveningMinute < 0 || c.EveningMinute > 59) c.EveningMinute = 0;
+            if (c.PcId.Length == 0) { c.PcId = Guid.NewGuid().ToString("N").Substring(0, 12); c.Save(); }
+            return c;
+        }
+
+        internal static Config Parse(string text)
+        {
+            var c = new Config();
+            foreach (var line in text.TrimStart('\uFEFF').Split('\n'))
+            {
+                var raw = line.TrimEnd('\r');
+                int i = raw.IndexOf('=');
+                if (i <= 0) continue;
+                string k = raw.Substring(0, i).Trim(), v = raw.Substring(i + 1);
+                try // one damaged line must not cost the others (phones are at the end)
                 {
-                    foreach (var raw in File.ReadAllLines(FilePath, Encoding.UTF8))
-                    {
-                        int i = raw.IndexOf('=');
-                        if (i <= 0) continue;
-                        string k = raw.Substring(0, i).Trim(), v = raw.Substring(i + 1);
                         switch (k)
                         {
                             case "BackupRoot": c.BackupRoot = U(v); break;
@@ -182,13 +220,9 @@ namespace BetterLink
                                     });
                                 break;
                         }
-                    }
                 }
+                catch (Exception e) when (e is FormatException || e is OverflowException || e is ArgumentException) { }
             }
-            catch { }
-            if (c.Port <= 0 || c.Port > 65535) c.Port = 47800;
-            if (c.RelayLimitMB < 1) c.RelayLimitMB = 25;
-            if (string.IsNullOrEmpty(c.PcId)) { c.PcId = Guid.NewGuid().ToString("N").Substring(0, 12); c.Save(); }
             return c;
         }
 
@@ -228,8 +262,12 @@ namespace BetterLink
                 {
                     Directory.CreateDirectory(Dir);
                     var tmp = FilePath + ".tmp";
-                    File.WriteAllText(tmp, sb.ToString(), Encoding.UTF8);
-                    if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null); else File.Move(tmp, FilePath);
+                    var data = Encoding.UTF8.GetBytes(sb.ToString());
+                    using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write)) { fs.Write(data, 0, data.Length); fs.Flush(true); }
+                    if (!File.Exists(FilePath)) File.Move(tmp, FilePath);
+                    else
+                        try { File.Replace(tmp, FilePath, BackupPath); }
+                        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { File.WriteAllBytes(FilePath, data); }
                 }
                 catch { }
             }

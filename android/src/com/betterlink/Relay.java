@@ -56,11 +56,13 @@ final class Relay {
     /** Store relay settings delivered by the PC over the pinned TLS channel (/hello lines 5–8). */
     static void save(SharedPreferences sp, String[] hello) {
         String url = hello.length > 5 ? hello[5].trim() : "";
+        String id = hello.length > 7 ? hello[7].trim() : "";
         SharedPreferences.Editor e = sp.edit()
                 .putString("relayUrl", url)
                 .putString("relayKey", hello.length > 6 ? hello[6].trim() : "")
                 .putString("relayId", hello.length > 7 ? hello[7].trim() : "")
                 .putString("relaySecret", hello.length > 8 ? hello[8].trim() : "");
+        if (!id.equals(sp.getString("relayId", ""))) e.remove("relayGen").remove("relayCur").remove("relayPart").remove("relayCurAt");
         // large-file limit: newest change wins (the PC already merged ours from the request headers)
         String[] lim = hello.length > 9 ? hello[9].trim().split(",") : new String[0];
         if (lim.length == 3) try {

@@ -177,7 +177,7 @@ namespace BetterLink
             ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             Theme.Apply(Theme.WantsDark(Engine.Cfg.ThemeMode));
             menu = Ui.Menu();
-            menu.Opening += (s, e) => BuildMenu();
+            menu.Opening += (s, e) => { BuildMenu(); e.Cancel = false; }; // an empty menu starts out cancelled: the first right-click did nothing
             icon = new NotifyIcon { ContextMenuStrip = menu, Visible = true };
             icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
             icon.BalloonTipClicked += (s, e) => ShowMain();

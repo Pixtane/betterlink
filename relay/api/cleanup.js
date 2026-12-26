@@ -1,9 +1,10 @@
 import { list, del } from '@vercel/blob';
+import { same } from './_auth.js';
 
-// Daily cron: nothing stays on the relay longer than 24 h (encrypted data) / 7 days (tiny "done" receipts).
+// Daily cron: removes encrypted data older than 24 h and tiny "done" receipts older than 7 days.
 export async function GET(request) {
-  const ok = request.headers.get('authorization') === `Bearer ${process.env.CRON_SECRET}`;
-  if (!ok) return new Response('forbidden', { status: 403 });
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !same(request.headers.get('authorization'), `Bearer ${secret}`, 1)) return new Response('forbidden', { status: 403 });
   const now = Date.now();
   let cursor, removed = 0;
   do {

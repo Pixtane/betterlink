@@ -4,6 +4,7 @@ import { authorized, safePath, deny, bad } from './_auth.js';
 // GET    /api/blob?p=dev/file/part   -> encrypted bytes
 // PUT    /api/blob?p=dev/file/part   -> store encrypted bytes (<= 4 MB per request)
 // DELETE /api/blob?p=dev/file/       -> delete everything under that prefix (receiver confirms it saved the file)
+// DELETE /api/blob?p=dev/flag        -> delete just that one (no trailing slash = exact path)
 export async function GET(request) {
   if (!authorized(request)) return deny();
   const p = safePath(new URL(request.url).searchParams.get('p'));
@@ -33,7 +34,8 @@ export async function DELETE(request) {
   let cursor, n = 0;
   do {
     const r = await list({ prefix: 'q/' + p, cursor, limit: 1000 });
-    if (r.blobs.length) { await del(r.blobs.map(b => b.url)); n += r.blobs.length; }
+    const hit = p.endsWith('/') ? r.blobs : r.blobs.filter(b => b.pathname === 'q/' + p);
+    if (hit.length) { await del(hit.map(b => b.url)); n += hit.length; }
     cursor = r.hasMore ? r.cursor : undefined;
   } while (cursor);
   return new Response(String(n));

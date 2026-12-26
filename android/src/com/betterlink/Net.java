@@ -182,7 +182,7 @@ final class Net {
                     try { s.receive(p); } catch (SocketTimeoutException e) { break; }
                     String r = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
                     String[] a = r.split(" ", 4);
-                    if (a.length >= 4 && a[0].equals("BETTERLINK")) {
+                    if (a.length >= 4 && a[0].equals("BETTERLINK") && a[1].matches("[0-9]{1,5}")) {
                         String host = p.getAddress().getHostAddress();
                         boolean dup = false;
                         for (Pc x : found) if (x.id.equals(a[2])) dup = true;

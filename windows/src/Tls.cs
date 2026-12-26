@@ -19,15 +19,15 @@ namespace BetterLink
 
         public static void Init()
         {
-            byte[] pfx = null;
-            try
+            // A new certificate breaks the pairing of every phone, so make one only if there is none or it can't be
+            // decrypted. A file that just can't be read right now throws, and BetterLink doesn't start.
+            if (File.Exists(PathBin))
             {
-                if (File.Exists(PathBin))
-                    pfx = ProtectedData.Unprotect(File.ReadAllBytes(PathBin), null, DataProtectionScope.CurrentUser);
+                var stored = Config.ReadPatiently(PathBin);
+                try { Use(ProtectedData.Unprotect(stored, null, DataProtectionScope.CurrentUser)); return; }
+                catch (CryptographicException) { }
             }
-            catch { pfx = null; }
-
-            if (pfx == null)
+            byte[] pfx;
             {
                 using (var key = ECDsa.Create(ECCurve.NamedCurves.nistP256))
                 {
@@ -38,8 +38,14 @@ namespace BetterLink
                 Directory.CreateDirectory(Config.Dir);
                 File.WriteAllBytes(PathBin, ProtectedData.Protect(pfx, null, DataProtectionScope.CurrentUser));
             }
-            // re-import from PFX so Schannel gets a usable (persisted) private key
-            Cert = new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet);
+            Use(pfx);
+        }
+
+        static void Use(byte[] pfx)
+        {
+            // Schannel needs the private key in a key container (not ephemeral). Without PersistKeySet Windows removes
+            // that container with the certificate object, instead of keeping one more on disk after every start.
+            Cert = new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.UserKeySet);
             Fingerprint = BitConverter.ToString(Cert.GetCertHash(HashAlgorithmName.SHA256)).Replace("-", "").ToLowerInvariant();
         }
 

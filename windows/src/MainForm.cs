@@ -27,6 +27,7 @@ namespace BetterLink
         readonly System.Windows.Forms.Timer toastTimer;
         string current = "";
         long seenSync = -1;
+        string shownState = ""; // what the Phones / PC → Phone page was built from
 
         // Home page bits refreshed live
         Label homeStatus, homeSub;
@@ -109,7 +110,11 @@ namespace BetterLink
             Native.UseRoundedCorners(Handle); Native.DarkTitleBar(Handle, Theme.Dark);
             HandleCreated += (s, e) => { Native.UseRoundedCorners(Handle); Native.DarkTitleBar(Handle, Theme.Dark); };
             Ui.Follow(this);
+            FormClosing += (s, e) => CommitEdit();
         }
+
+        /// <summary>Text fields save when they lose focus, but our own buttons and menu never take it: do it before leaving a page.</summary>
+        void CommitEdit() { if (ActiveControl != null) ActiveControl = null; }
 
         /// <summary>The theme changed while the window is open: recolor in place and rebuild the page.</summary>
         public void ApplyTheme(Color[] old)
@@ -146,7 +151,9 @@ namespace BetterLink
         // ---------------- navigation ----------------
         void Show(string key)
         {
+            CommitEdit();
             current = key;
+            shownState = PageState();
             foreach (var kv in nav) { kv.Value.Selected = kv.Key == key; kv.Value.Invalidate(); }
             pageHost.SuspendLayout();
             foreach (Control c in pageHost.Controls.Cast<Control>().ToList()) c.Dispose();
@@ -163,6 +170,19 @@ namespace BetterLink
             pageHost.ResumeLayout();
             RefreshStatus();
         }
+
+        /// <summary>Changes when the Phones or PC → Phone page no longer shows the truth (phone paired, code used up or expired…).</summary>
+        string PageState()
+        {
+            if (current != "Devices" && current != "Push") return "";
+            var sb = new System.Text.StringBuilder(current);
+            foreach (var d in Engine.Cfg.Devices)
+                sb.Append('|').Append(d.Name).Append('|').Append(current == "Push" ? d.PushDest : d.Dest + "|" + (d.AdbSerial.Length > 0));
+            if (current == "Devices") sb.Append('|').Append(CurrentCode() ?? "expired");
+            return sb.ToString();
+        }
+
+        static string CurrentCode() { var c = Server.PairCode; return c.Length > 0 && DateTime.Now < Server.PairCodeExpires ? c : null; }
 
         /// <summary>Scrolling column of cards that stretch to the page width.</summary>
         FlowLayoutPanel Column()
@@ -223,6 +243,7 @@ namespace BetterLink
                 seenSync = Engine.Cfg.LastSync.Ticks;
                 if (!first && (current == "Home" || current == "Photos")) Show(current);
             }
+            if (shownState.Length > 0 && CanFocus && PageState() != shownState) Show(current); // CanFocus: not under an open dialog
         }
 
         void PauseMenu(Control anchor)
@@ -441,7 +462,7 @@ namespace BetterLink
                 {
                     var p = Shell.PickFolder(this, "Where should " + dev.Name + " back up to?", dev.Dest);
                     if (p == null) return;
-                    dev.Dest = p; Engine.Cfg.Save(); path.Text = p; Saved();
+                    dev.Dest = p; Engine.Cfg.Save(); path.Text = p; shownState = PageState(); Saved();
                 };
                 var open = new RoundButton("Open folder", ButtonKind.Ghost);
                 open.Click += (s, e) => { try { Directory.CreateDirectory(dev.Dest); Process.Start("explorer.exe", "\"" + dev.Dest + "\""); } catch { } };
@@ -458,14 +479,15 @@ namespace BetterLink
             var pair = new Card();
             pair.Controls.Add(H(Engine.Cfg.Devices.Count == 0 ? "Pair your phone" : "Pair another phone"));
             pair.Controls.Add(P("1.  Install BetterLink on the phone.\n2a. USB: turn on USB debugging and plug the phone in — it pairs by itself.\n2b. Wi-Fi: on the same network, tap “Pair with PC” in the phone app and enter this code:"));
-            var code = Server.PairCode.Length > 0 && DateTime.Now < Server.PairCodeExpires ? Server.PairCode : Server.NewPairCode();
+            var code = CurrentCode() ?? Server.NewPairCode();
+            shownState = PageState();
             var codeLbl = Ui.Text(code.Substring(0, 3) + " " + code.Substring(3), new Font(Ui.Family, 30f, FontStyle.Bold), Theme.Accent);
             codeLbl.Margin = new Padding(0, S(6), 0, S(2));
             pair.Controls.Add(codeLbl);
             var valid = P("Valid for 10 minutes, once.");
             pair.Controls.Add(valid);
             var again = new RoundButton("New code", ButtonKind.Ghost);
-            again.Click += (s, e) => { var n = Server.NewPairCode(); codeLbl.Text = n.Substring(0, 3) + " " + n.Substring(3); };
+            again.Click += (s, e) => { var n = Server.NewPairCode(); codeLbl.Text = n.Substring(0, 3) + " " + n.Substring(3); shownState = PageState(); };
             pair.Controls.Add(Row(again));
             pair.Controls.Add(P("🔒 Everything is encrypted. This PC's key is " + Tls.ShortFingerprint + " — the phone shows the same key after pairing. If it doesn't, pair again over USB."));
             col.Controls.Add(pair);
@@ -497,7 +519,7 @@ namespace BetterLink
                     var row = new Panel { Height = S(38), BackColor = Ui.Hover, Margin = new Padding(0, 0, 0, S(4)), Tag = "row" };
                     var lbl = new Label { Text = (Directory.Exists(f) ? "📁  " : "⚠  ") + f, AutoSize = false, AutoEllipsis = true, Location = new Point(S(10), S(10)), Height = S(20), ForeColor = Directory.Exists(f) ? Theme.Text : Theme.Amber, BackColor = Ui.Hover };
                     var rm = new RoundButton("Remove", ButtonKind.Ghost) { Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = Ui.Hover };
-                    rm.Click += (s, e) => { dev.PushFolders.Remove(folder); Engine.Cfg.Save(); Show("Push"); };
+                    rm.Click += (s, e) => { dev.PushFolders = dev.PushFolders.Where(x => x != folder).ToList(); Engine.Cfg.Save(); Show("Push"); };
                     row.Controls.Add(lbl); row.Controls.Add(rm);
                     row.Resize += (s, e) => { rm.Location = new Point(row.Width - rm.Width - S(4), S(2)); lbl.Width = rm.Left - S(16); };
                     c.Controls.Add(row);
@@ -507,8 +529,8 @@ namespace BetterLink
                 {
                     var p = Shell.PickFolder(this, "Folder to copy to " + dev.Name, Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
                     if (p == null || dev.PushFolders.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase))) return;
-                    if (p.StartsWith(dev.Dest, StringComparison.OrdinalIgnoreCase)) { MessageBox.Show(this, "That's this phone's own backup folder — pick a different one.", "BetterLink"); return; }
-                    dev.PushFolders.Add(p); Engine.Cfg.Save(); Show("Push"); Saved("Added — copies on the next sync");
+                    if (Inside(p, dev.Dest) || Inside(dev.Dest, p)) { MessageBox.Show(this, "That folder is, or contains, this phone's own backup folder — pick a different one.", "BetterLink"); return; }
+                    dev.PushFolders = new List<string>(dev.PushFolders) { p }; Engine.Cfg.Save(); Show("Push"); Saved("Added — copies on the next sync");
                 };
                 c.Controls.Add(Row(add));
                 c.Resize += (s, e) => { foreach (Control x in c.Controls) if (x.Tag as string == "row") x.Width = c.ClientSize.Width - c.Padding.Horizontal; };
@@ -518,6 +540,18 @@ namespace BetterLink
             how.Controls.Add(H("How it works"));
             how.Controls.Add(P("• Copies new and changed files (photos, music, documents — anything) when the phone syncs over USB or the same Wi-Fi.\n• One way only: nothing on the phone is ever deleted, even if you remove it here.\n• Interrupted copies resume where they stopped. Files copied to the phone are never backed up back to this PC."));
             col.Controls.Add(how);
+        }
+
+        /// <summary>path is the folder itself or something below it ("A059 (2)" is not inside "A059").</summary>
+        static bool Inside(string path, string folder)
+        {
+            return (path.TrimEnd('\\') + "\\").StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsFullPath(string p)
+        {
+            try { return Path.IsPathRooted(p) && string.Equals(Path.GetFullPath(p).TrimEnd('\\'), p.TrimEnd('\\', '/').Replace('/', '\\'), StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
         }
 
         // ======================= Settings (saved as you change them) =======================
@@ -556,7 +590,12 @@ namespace BetterLink
             var root = new Field(c.BackupRoot) { Width = S(520) };
             var browse = new RoundButton("Browse…");
             browse.Click += (s, e) => { var p = Shell.PickFolder(this, "Folder for phone backups", root.Text); if (p != null) { root.Text = p; c.BackupRoot = p; c.Save(); Saved(); } };
-            root.Box.Leave += (s, e) => { if (root.Text.Trim() != c.BackupRoot && root.Text.Trim().Length > 0) { c.BackupRoot = root.Text.Trim(); c.Save(); Saved(); } };
+            root.Box.Leave += (s, e) =>
+            {
+                if (root.Text.Trim() == c.BackupRoot) return;
+                if (!IsFullPath(root.Text.Trim())) { root.Text = c.BackupRoot; Saved("Not saved — enter a full path like D:\\Photos"); return; }
+                c.BackupRoot = root.Text.Trim(); c.Save(); Saved();
+            };
             var r1 = Row(root, browse); r1.Margin = new Padding(0);
             b.Controls.Add(r1);
             b.Controls.Add(P("Each phone gets its own subfolder; change it per phone under Phones."));
@@ -599,7 +638,7 @@ namespace BetterLink
             n.Controls.Add(adb);
             n.Controls.Add(Ui.Text("NETWORK PORT", fSmall, Theme.Muted));
             var port = new NumberBox(1024, 65535, c.Port, S(130));
-            port.ValueChanged += (s, e) => { c.Port = port.Value; c.Save(); Saved("Saved — restart BetterLink to use the new port"); };
+            port.ValueChanged += (s, e) => { c.Port = port.Value; c.Save(); Server.EnsureStarted(); Adb.Trigger(); Saved(); RefreshStatus(); };
             n.Controls.Add(port);
             var adbLbl = Ui.Text("ADB (FROM GOOGLE'S PLATFORM-TOOLS, NEEDED FOR USB)", fSmall, Theme.Muted); adbLbl.Margin = new Padding(0, S(8), 0, S(4));
             n.Controls.Add(adbLbl);
@@ -655,8 +694,14 @@ namespace BetterLink
             test.Click += (s, e) =>
             {
                 saveRelay(s, e);
-                result.Text = Relay.Configured ? Relay.Test() : "Enter the URL and a key of at least 32 characters.";
-                result.ForeColor = result.Text == "Relay OK" ? Theme.Green : Theme.Amber;
+                Action<string> show = text => { result.Text = text; result.ForeColor = text == "Relay OK" ? Theme.Green : Theme.Amber; };
+                if (!Relay.Configured) { show("Enter the URL and a key of at least 32 characters."); return; }
+                result.Text = "Testing…"; result.ForeColor = Theme.Muted;
+                ThreadPool.QueueUserWorkItem(_ => // can take a minute when the relay doesn't answer
+                {
+                    var answer = Relay.Test();
+                    try { BeginInvoke((Action)(() => { if (!result.IsDisposed) show(answer); })); } catch { }
+                });
             };
             var limitOn = new Toggle("Ask on the phone before sending large files", c.RelayLimitOn, "Only for the internet relay. USB and home Wi-Fi are never limited. Shared with the phone.");
             limitOn.Tag = "wide";

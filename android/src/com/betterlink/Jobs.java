@@ -30,8 +30,21 @@ final class Jobs {
                 .setRequiresBatteryNotLow(true)
                 .setPersisted(true)
                 .build();
-        js.schedule(periodic);
-        scheduleMediaTrigger(c);
+        // Scheduling an id again stops that job if it is running, so leave jobs that are already right alone:
+        // otherwise just opening the app would interrupt a backup.
+        JobInfo cur = js.getPendingJob(PERIODIC);
+        if (cur == null || cur.isRequireCharging() != charging) js.schedule(periodic);
+        cur = js.getPendingJob(MEDIA);
+        int uris = p.getBoolean("videos", true) ? 2 : 1;
+        if (cur == null || cur.isRequireCharging() != charging || cur.getTriggerContentUris() == null || cur.getTriggerContentUris().length != uris)
+            scheduleMediaTrigger(c);
+    }
+
+    /** Another PC (or this PC with a new identity) doesn't have what the previous one got through the relay. */
+    static void forgetRelayProgress(Context c, SharedPreferences.Editor e) {
+        //noinspection ResultOfMethodCallIgnored
+        new java.io.File(c.getFilesDir(), "relayed.txt").delete();
+        e.remove("relayGen").remove("relayCur").remove("relayPart").remove("relayCurAt");
     }
 
     static void scheduleMediaTrigger(Context c) {
@@ -53,6 +66,11 @@ final class Jobs {
 
     /** Run as soon as possible (Sync now button, or PC asked over USB). No network constraint: USB works via adb reverse. */
     static void now(Context c) {
+        // during a pass: one more right after it (scheduling now would only stop a running "now" job)
+        if (Syncer.RUNNING.get()) {
+            Syncer.AGAIN.set(true);
+            if (Syncer.RUNNING.get() || !Syncer.AGAIN.getAndSet(false)) return; // still running, or its end already took the request
+        }
         JobInfo j = new JobInfo.Builder(NOW, new ComponentName(c, SyncJob.class))
                 .setBackoffCriteria(15 * 1000L, JobInfo.BACKOFF_POLICY_LINEAR)
                 .setOverrideDeadline(0)

@@ -35,6 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class Syncer {
     static final AtomicBoolean RUNNING = new AtomicBoolean();
+    /** Asked for while a pass was running: do one more when it ends. */
+    static final AtomicBoolean AGAIN = new AtomicBoolean();
     private static final int NOTIF_ID = 7;
 
     enum Result { DONE, RETRY_LATER }
@@ -89,18 +91,23 @@ final class Syncer {
             return Result.DONE;
         }
 
+        // "Back up now" / "Re-check": ask the PC about every file, also those it confirmed before —
+        // they may have been deleted there since. The old list is kept until the PC has answered for all.
+        boolean recheck = sp.getBoolean("recheck", false);
+
         // Fast path: nothing changed in MediaStore since the last complete pass.
         String gen = generationKey();
-        if (sp.getBoolean("clean", false) && gen.equals(sp.getString("gen", ""))) {
+        if (!recheck && sp.getBoolean("clean", false) && gen.equals(sp.getString("gen", ""))) {
             int got = pullFromPc(pc, token);
             finish(pcName, got, got > 0 ? "Got " + got + " file" + (got == 1 ? "" : "s") + " from " + pcName : "Up to date");
             return Result.DONE;
         }
 
         status("Indexing…");
-        LongSet synced = new LongSet(new java.io.File(ctx.getFilesDir(), "synced-" + sp.getString("pcId", "x") + ".bin"));
+        LongSet synced = new LongSet(syncedFile(), recheck);
+        LongSet skipped = new LongSet(skippedFile(), true); // in folders the PC excludes: asked again each time, never sent
         List<Item> pending = scan(synced);
-        if (stopped) { synced.save(); return Result.RETRY_LATER; }
+        if (stopped) return Result.RETRY_LATER;
 
         // Ask the PC which of the not-yet-confirmed files it actually needs.
         List<Item> needed = new ArrayList<>();
@@ -114,9 +121,13 @@ final class Syncer {
                     sb.append(it.key).append('\t').append(clean(it.bucket)).append('\t').append(clean(it.name))
                             .append('\t').append(it.size).append('\t').append(it.mtime).append('\n');
                 }
-                Net.Resp r = Net.request(pc.base() + "/check", "POST", token, sb.toString().getBytes(StandardCharsets.UTF_8), 60000, null);
-                if (r.code == 503) { status(pcName + ": " + r.body.trim()); synced.save(); return Result.DONE; }
-                if (r.code != 200) { status("PC error " + r.code); synced.save(); return Result.DONE; }
+                Net.Resp r = Net.request(pc.base() + "/check", "POST", token, sb.toString().getBytes(StandardCharsets.UTF_8), 60000,
+                        new String[]{"X-Skip", "1", "X-Fresh", recheck && i == 0 ? "1" : "0"});
+                if (r.code != 200) {
+                    status(r.code == 503 ? pcName + ": " + r.body.trim() : "PC error " + r.code);
+                    if (!recheck) synced.save();
+                    return Result.DONE;
+                }
                 Set<Long> want = new java.util.HashSet<>();
                 for (String line : r.body.split("\n")) {
                     String[] p = line.split("\t");
@@ -126,28 +137,36 @@ final class Syncer {
                     if (it == null) continue;
                     it.offset = Long.parseLong(p[1]);
                     want.add(k);
-                    needed.add(it);
+                    if (it.offset < 0) skipped.add(k); else needed.add(it);
                 }
                 for (Item it : batch) if (!want.contains(it.key)) synced.add(it.key); // PC already has it
             }
         } catch (IOException e) {
-            synced.save();
+            if (!recheck) synced.save();
             status("Connection lost — will resume");
             return Result.RETRY_LATER;
         }
+        if (stopped) {
+            if (!recheck) synced.save();
+            status("Paused — will resume");
+            return Result.RETRY_LATER;
+        }
         synced.save();
+        skipped.save();
+        if (recheck) sp.edit().remove("recheck").apply();
 
         // newest first: recent photos are the most valuable
         Collections.sort(needed, (a, b) -> Long.compare(b.mtime, a.mtime));
         long totalBytes = 0;
         for (Item it : needed) totalBytes += it.size - it.offset;
 
-        int done = 0;
+        int done = 0, gone = 0, failed = 0;
         long sent = 0;
+        String stoppedWhy = null;
         Result result = Result.DONE;
         for (Item it : needed) {
             if (stopped) { result = Result.RETRY_LATER; break; }
-            String line = (done + 1) + " of " + needed.size() + " via " + via;
+            String line = (done + gone + failed + 1) + " of " + needed.size() + " via " + via;
             status("Backing up " + line);
             notifyProgress(line, totalBytes == 0 ? 0 : (int) (100 * sent / totalBytes));
             try {
@@ -158,13 +177,17 @@ final class Syncer {
                     done++;
                     sent += it.size - it.offset;
                     if (done % 10 == 0) synced.save();
-                    sp.edit().putInt("pending", needed.size() - done).apply();
+                    sp.edit().putInt("pending", needed.size() - done - gone).apply();
                 } else if (code == 503) {
-                    status(pcName + " paused transfers");
-                    result = Result.DONE;
+                    stoppedWhy = pcName + " paused transfers";
                     break;
-                } else if (code == -1) {
-                    synced.add(it.key); // file vanished from phone
+                } else if (code == 401) {
+                    stoppedWhy = "PC doesn't recognise this phone — pair again";
+                    break;
+                } else if (code == GONE) {
+                    gone++;
+                } else {
+                    failed++; // this one can't be read or stored right now: go on with the others, try it again next time
                 }
             } catch (IOException e) {
                 result = Result.RETRY_LATER;
@@ -176,7 +199,7 @@ final class Syncer {
         int got = result == Result.DONE && !stopped ? pullFromPc(pc, token) : 0;
         cancelNotification();
 
-        boolean complete = done == needed.size() && result == Result.DONE && !stopped;
+        boolean complete = done + gone == needed.size() && result == Result.DONE && !stopped;
         if (complete) {
             sp.edit().putBoolean("clean", true).putString("gen", gen).putInt("pending", 0)
                     .remove("held").remove("heldBytes").remove("approved").apply();
@@ -186,7 +209,10 @@ final class Syncer {
             finish(pcName, done + got, msg);
         } else {
             sp.edit().putBoolean("clean", false).apply();
-            if (result == Result.RETRY_LATER) status("Paused at " + done + " of " + needed.size() + " — will resume");
+            if (stoppedWhy != null) status(stoppedWhy);
+            else if (failed > 0 && result == Result.DONE)
+                finish(pcName, done, (done > 0 ? "Backed up " + done + " · " : "") + failed + " file" + (failed == 1 ? "" : "s") + " couldn't be copied — will try again");
+            else if (result == Result.RETRY_LATER) status("Paused at " + done + " of " + needed.size() + " — will resume");
         }
         return result;
     }
@@ -232,16 +258,19 @@ final class Syncer {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, long[]> e : m.entrySet())
             sb.append(e.getKey()).append('\t').append(e.getValue()[0]).append('\t').append(e.getValue()[1]).append('\n');
-        try (java.io.FileWriter w = new java.io.FileWriter(new java.io.File(ctx.getFilesDir(), "relayed.txt"))) {
+        java.io.File f = new java.io.File(ctx.getFilesDir(), "relayed.txt"), tmp = new java.io.File(f.getPath() + ".tmp");
+        try (java.io.FileWriter w = new java.io.FileWriter(tmp)) {
             w.write(sb.toString());
-        } catch (IOException ignored) { }
+        } catch (IOException e) { return; }
+        //noinspection ResultOfMethodCallIgnored
+        tmp.renameTo(f);
     }
 
     private static final long RESEND_AFTER = 30L * 3600 * 1000; // relay wipes data after 24 h; resend if PC never took it
 
     private Result runRelay(Relay relay) {
         String pcName = sp.getString("pcName", "PC");
-        LongSet synced = new LongSet(new java.io.File(ctx.getFilesDir(), "synced-" + sp.getString("pcId", "x") + ".bin"));
+        LongSet synced = new LongSet(syncedFile());
         Map<String, long[]> relayed = loadRelayed();
         if (relayed.values().removeIf(v -> synced.contains(v[0]))) saveRelayed(relayed); // confirmed meanwhile over LAN/USB
         long now = System.currentTimeMillis();
@@ -280,6 +309,9 @@ final class Syncer {
             // 3) upload what the PC hasn't confirmed, newest first
             status("Indexing…");
             List<Item> pending = scan(synced);
+            if (stopped) { status("Paused — will resume"); return Result.RETRY_LATER; }
+            LongSet skipped = new LongSet(skippedFile()); // the PC said it doesn't want these
+            pending.removeIf(it -> skipped.contains(it.key));
             List<Item> todo = new ArrayList<>();
             // files above the limit wait for the user's OK (internet relay only; USB/Wi-Fi at home is never limited)
             long limit = Relay.limitBytes(sp);
@@ -302,13 +334,13 @@ final class Syncer {
             Collections.sort(todo, (a, b) -> Long.compare(b.mtime, a.mtime));
             long total = 0, sent = 0;
             for (Item it : todo) total += it.size;
-            int done = 0;
+            int done = 0, failed = 0;
             for (Item it : todo) {
                 if (stopped) break;
-                String line = (done + 1) + " of " + todo.size() + " via internet";
+                String line = (done + failed + 1) + " of " + todo.size() + " via internet";
                 status("Backing up " + line);
                 notifyProgress(line, total == 0 ? 0 : (int) (100 * sent / total));
-                if (!relayUpload(relay, it)) continue;
+                if (!relayUpload(relay, it)) { failed++; continue; }
                 relayed.put(fid(it.key), new long[]{it.key, System.currentTimeMillis()});
                 saveRelayed(relayed);
                 relay.call("PUT", "/api/blob", relay.devId + "/flag", new byte[]{49}); // tells the PC there's something
@@ -320,8 +352,10 @@ final class Syncer {
             if (done > 0) sp.edit().putBoolean("relayDirty", true).apply();
             relay.maybeFetchStats(); // only after real transfers, at most once a day
             if (stopped) { status("Paused at " + done + " of " + todo.size() + " — will resume"); return Result.RETRY_LATER; }
-            sp.edit().putString("relayGen", gen).putString("via", "internet").putInt("pending", 0).apply();
-            String msg = done == 0 ? relayed.size() + " sent via internet — waiting for " + pcName
+            // files that couldn't be read are tried again on the next run, not only when a new photo appears
+            sp.edit().putString("relayGen", failed == 0 ? gen : "").putString("via", "internet").putInt("pending", failed).apply();
+            String msg = done == 0 ? (relayed.isEmpty() ? (failed == 0 ? "Up to date" : failed + " couldn't be read — will try again")
+                    : relayed.size() + " sent via internet — waiting for " + pcName)
                     : "Sent " + done + " file" + (done == 1 ? "" : "s") + " via internet";
             if (!held.isEmpty()) msg += " · " + held.size() + " large waiting for your OK";
             finish(pcName, done, msg);
@@ -339,14 +373,15 @@ final class Syncer {
     private boolean relayUpload(Relay relay, Item it) throws IOException {
         String fid = fid(it.key);
         String prefix = relay.devId + "/" + fid + "/";
-        int parts = (int) ((it.size + Relay.PART - 1) / Relay.PART);
-        int start = fid.equals(sp.getString("relayCur", "")) ? sp.getInt("relayPart", 0) : 0;
-        Uri uri = it.uri;
-        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED)
-            uri = MediaStore.setRequireOriginal(uri);
-        ParcelFileDescriptor pfd;
-        try { pfd = ctx.getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { return false; }
+        ParcelFileDescriptor pfd = openOriginal(it);
         if (pfd == null) return false;
+        int parts = (int) ((it.size + Relay.PART - 1) / Relay.PART);
+        // the relay deletes parts after 24 h: a file begun long ago starts over, or its first parts would be missing
+        String cur = fid + ":" + it.size;
+        long now = System.currentTimeMillis();
+        boolean resume = cur.equals(sp.getString("relayCur", "")) && Math.abs(now - sp.getLong("relayCurAt", 0)) < 20L * 3600 * 1000;
+        int start = resume ? sp.getInt("relayPart", 0) : 0;
+        if (!resume) sp.edit().putString("relayCur", cur).putInt("relayPart", 0).putLong("relayCurAt", now).apply();
         try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor())) {
             byte[] buf = new byte[(int) Math.min(Relay.PART, it.size)];
             for (int i = start; i < parts; i++) {
@@ -361,12 +396,12 @@ final class Syncer {
                     got += n;
                 }
                 relay.call("PUT", "/api/blob", prefix + i, relay.seal(fid + "/" + i, buf, len));
-                sp.edit().putString("relayCur", fid).putInt("relayPart", i + 1).apply();
+                sp.edit().putInt("relayPart", i + 1).apply();
             }
             String meta = clean(it.bucket) + "\t" + clean(it.name) + "\t" + it.size + "\t" + it.mtime + "\t" + parts;
             byte[] m = meta.getBytes(StandardCharsets.UTF_8);
             relay.call("PUT", "/api/blob", prefix + "m", relay.seal(fid + "/m", m, m.length));
-            sp.edit().remove("relayCur").remove("relayPart").apply();
+            sp.edit().remove("relayCur").remove("relayPart").remove("relayCurAt").apply();
             return true;
         } finally {
             try { pfd.close(); } catch (IOException ignored) { }
@@ -384,18 +419,46 @@ final class Syncer {
         return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
     }
 
-    /** Streams one file from MediaStore straight to the PC socket, starting at the PC's partial offset. */
-    private int upload(Net.Pc pc, String token, Item it) throws IOException {
+    private java.io.File syncedFile() { return new java.io.File(ctx.getFilesDir(), "synced-" + sp.getString("pcId", "x") + ".bin"); }
+    private java.io.File skippedFile() { return new java.io.File(ctx.getFilesDir(), "skipped-" + sp.getString("pcId", "x") + ".bin"); }
+
+    /** upload() results that aren't HTTP codes. */
+    private static final int GONE = -1, UNREADABLE = -2;
+
+    /** Opens the original file, or returns null if it can't be read now. Corrects it.size if the index is out of date. */
+    private ParcelFileDescriptor openOriginal(Item it) {
         Uri uri = it.uri;
         if (ctx.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED)
             uri = MediaStore.setRequireOriginal(uri); // keep GPS EXIF intact
-        ParcelFileDescriptor pfd;
+        ParcelFileDescriptor pfd = null;
         try {
             pfd = ctx.getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) return null;
+            android.system.StructStat st = android.system.Os.fstat(pfd.getFileDescriptor());
+            if (android.system.OsConstants.S_ISREG(st.st_mode) && st.st_size != it.size) {
+                // still being written? then later; otherwise trust the file, not the index
+                if (st.st_size == 0 || Math.abs(System.currentTimeMillis() / 1000 - st.st_mtime) < 60) { pfd.close(); return null; }
+                it.size = st.st_size;
+                it.offset = 0;
+            }
+            return pfd;
         } catch (Exception e) {
-            return -1;
+            if (pfd != null) try { pfd.close(); } catch (IOException ignored) { }
+            return null;
         }
-        if (pfd == null) return -1;
+    }
+
+    /** Whether the photo library still lists this file (false = deleted on the phone since the scan). */
+    private boolean stillListed(Item it) {
+        try (Cursor c = ctx.getContentResolver().query(it.uri, new String[]{MediaStore.MediaColumns._ID}, null, null, null)) {
+            return c == null || c.getCount() > 0;
+        } catch (Exception e) { return true; }
+    }
+
+    /** Streams one file from MediaStore straight to the PC socket, starting at the PC's partial offset. */
+    private int upload(Net.Pc pc, String token, Item it) throws IOException {
+        ParcelFileDescriptor pfd = openOriginal(it);
+        if (pfd == null) return stillListed(it) ? UNREADABLE : GONE;
         HttpURLConnection c = Net.open(pc.base() + "/upload", "PUT", token, 120000);
         current = c;
         try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor())) {
@@ -454,23 +517,20 @@ final class Syncer {
         String[] proj = {
                 MediaStore.Files.FileColumns._ID, MediaStore.MediaColumns.VOLUME_NAME,
                 MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.MEDIA_TYPE
+                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.MEDIA_TYPE,
+                MediaStore.MediaColumns.RELATIVE_PATH
         };
         String sel = MediaStore.Files.FileColumns.MEDIA_TYPE + (videos ? " IN (1,3)" : " = 1") + " AND " + MediaStore.MediaColumns.SIZE + " > 0";
-        String[] args = null;
-        android.net.Uri pushTree = Pull.tree(sp);
-        if (pushTree != null) { // files that came FROM the PC are never sent back to it
-            sel += " AND (" + MediaStore.MediaColumns.RELATIVE_PATH + " IS NULL OR " + MediaStore.MediaColumns.RELATIVE_PATH + " NOT LIKE ?)";
-            args = new String[]{Pull.label(pushTree) + "/%"};
-        }
-        try (Cursor c = ctx.getContentResolver().query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), proj, sel, args, null)) {
-            if (c == null) return out;
+        android.net.Uri pushTree = Pull.tree(sp); // files that came FROM the PC are never sent back to it
+        try (Cursor c = ctx.getContentResolver().query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), proj, sel, null, null)) {
+            if (c == null) throw new IllegalStateException("photo library isn't available"); // not the same as "no photos"
             while (c.moveToNext() && !stopped) {
                 long id = c.getLong(0);
                 String vol = c.getString(1);
                 long size = c.getLong(4), mtime = c.getLong(5);
                 long key = key(vol, id, size, mtime);
                 if (synced.contains(key)) continue;
+                if (pushTree != null && Pull.isInside(pushTree, vol, c.getString(7))) continue;
                 Item it = new Item();
                 it.key = key;
                 it.bucket = c.isNull(2) ? "Other" : c.getString(2);
@@ -492,7 +552,7 @@ final class Syncer {
     /** Newest photos/videos with whether the PC has confirmed them (for the app's preview strip). */
     List<Recent> recent(int n) {
         List<Recent> out = new ArrayList<>();
-        LongSet synced = new LongSet(new java.io.File(ctx.getFilesDir(), "synced-" + sp.getString("pcId", "x") + ".bin"));
+        LongSet synced = new LongSet(syncedFile());
         String[] proj = {MediaStore.Files.FileColumns._ID, MediaStore.MediaColumns.VOLUME_NAME, MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.MEDIA_TYPE};
         android.os.Bundle q = new android.os.Bundle();
@@ -551,7 +611,7 @@ final class Syncer {
         sp.edit().putInt("progress", pct).apply(); // the app shows the same progress
     }
 
-    private void cancelNotification() {
+    void cancelNotification() {
         ctx.getSystemService(NotificationManager.class).cancel(NOTIF_ID);
         sp.edit().remove("progress").apply();
     }

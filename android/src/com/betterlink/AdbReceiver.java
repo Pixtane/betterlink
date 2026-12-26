@@ -24,7 +24,10 @@ public class AdbReceiver extends BroadcastReceiver {
                     .putString("pcId", pcId)
                     .putString("pcName", i.getStringExtra("pcname"))
                     .putInt("port", i.getIntExtra("port", Net.DEFAULT_PORT));
-            if (changed) e.putBoolean("clean", false).putString("status", "Paired over USB");
+            if (changed) {
+                e.putBoolean("clean", false).putString("status", "Paired over USB");
+                Jobs.forgetRelayProgress(c, e);
+            }
             e.apply();
             Jobs.scheduleAll(c);
         } else if ("com.betterlink.SYNC".equals(i.getAction())) {

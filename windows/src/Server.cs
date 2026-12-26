@@ -13,18 +13,26 @@ namespace BetterLink
     /// <summary>
     /// Tiny HTTP/1.1 server (raw TcpListener, no URL ACL / admin needed) + UDP discovery responder.
     /// Protocol (all requests carry X-Token except /pair):
-    ///   GET  /hello                         -> "ok\n{pcId}\n{pcName}\n{accepting 1|0}\n{reason}\n"
+    ///   GET  /hello                         -> "ok\n{pcId}\n{pcName}\n{accepting 1|0}\n{reason}\n" + relay settings
     ///   POST /pair   (X-Code, X-Device)     -> "{token}\n{pcId}\n{pcName}\n"
     ///   POST /check  body: key\tbucket\tname\tsize\tmtime per line -> needed lines "key\toffset"
+    ///                (offset -1 = folder is excluded on this PC; only sent to phones that say X-Skip: 1)
     ///   PUT  /upload (X-Bucket, X-Name url-encoded; X-Size, X-Mtime, X-Offset) body = bytes from offset
     ///   POST /end
     /// </summary>
     static class Server
     {
         public const int DiscoveryPort = 47801;
-        static TcpListener listener;
+        static volatile TcpListener listener;
         static UdpClient udp;
-        public static string LastError = "";
+        static int boundPort;
+        static readonly object startLock = new object(), pairLock = new object();
+        public static volatile string LastError = "";
+
+        /// <summary>Phones can't connect: the TCP port isn't open.</summary>
+        public static bool Down { get { return listener == null; } }
+        /// <summary>The port phones can really use (the old one while a newly chosen port can't be opened).</summary>
+        public static int Port { get { return boundPort != 0 ? boundPort : Engine.Cfg.Port; } }
 
         // pairing code (shown in the window); valid for 10 minutes
         public static string PairCode = "";
@@ -32,33 +40,63 @@ namespace BetterLink
 
         public static string NewPairCode()
         {
-            var r = new Random();
-            PairCode = r.Next(100000, 999999).ToString();
+            var b = new byte[4];
+            using (var r = System.Security.Cryptography.RandomNumberGenerator.Create()) r.GetBytes(b);
+            var code = (100000 + BitConverter.ToUInt32(b, 0) % 900000).ToString();
             PairCodeExpires = DateTime.Now.AddMinutes(10);
-            return PairCode;
+            PairCode = code;
+            return code;
         }
 
-        public static void Start()
+        /// <summary>
+        /// Opens whatever isn't open yet. Called at start, after the port setting changes and every 30 s,
+        /// so a port that was busy (or a network that went away) recovers without a restart.
+        /// </summary>
+        public static void EnsureStarted()
         {
-            try
+            lock (startLock)
             {
-                listener = new TcpListener(IPAddress.Any, Engine.Cfg.Port);
-                listener.Start(8);
-                var t = new Thread(AcceptLoop, 64 * 1024) { IsBackground = true, Name = "accept" };
-                t.Start();
+                string err = "";
+                int want = Engine.Cfg.Port;
+                if (listener == null || boundPort != want)
+                {
+                    var l = new TcpListener(IPAddress.Any, want);
+                    try
+                    {
+                        l.Start(8);
+                        Native.NoInherit(l.Server);
+                        var old = listener;
+                        listener = l; boundPort = want;
+                        if (old != null) old.Stop();
+                        new Thread(() => AcceptLoop(l), 64 * 1024) { IsBackground = true, Name = "accept" }.Start();
+                    }
+                    catch (Exception e)
+                    {
+                        try { l.Stop(); } catch { }
+                        err = "Cannot listen on port " + want + ": " + e.Message;
+                    }
+                }
+                if (udp == null)
+                {
+                    UdpClient u = null;
+                    try
+                    {
+                        u = new UdpClient(new IPEndPoint(IPAddress.Any, DiscoveryPort));
+                        Native.NoInherit(u.Client);
+                        udp = u;
+                        new Thread(() => UdpLoop(u), 64 * 1024) { IsBackground = true, Name = "discovery" }.Start();
+                    }
+                    catch (Exception e)
+                    {
+                        if (u != null) u.Close();
+                        if (err == "") err = "Discovery unavailable: " + e.Message;
+                    }
+                }
+                LastError = err;
             }
-            catch (Exception e) { LastError = "Cannot listen on port " + Engine.Cfg.Port + ": " + e.Message; }
-
-            try
-            {
-                udp = new UdpClient(new IPEndPoint(IPAddress.Any, DiscoveryPort));
-                var t = new Thread(UdpLoop, 64 * 1024) { IsBackground = true, Name = "discovery" };
-                t.Start();
-            }
-            catch (Exception e) { if (LastError == "") LastError = "Discovery unavailable: " + e.Message; }
         }
 
-        static void UdpLoop()
+        static void UdpLoop(UdpClient udp)
         {
             var any = new IPEndPoint(IPAddress.Any, 0);
             while (true)
@@ -67,8 +105,8 @@ namespace BetterLink
                 {
                     var data = udp.Receive(ref any);
                     var msg = Encoding.ASCII.GetString(data);
-                    if (!msg.StartsWith("BETTERLINK_DISCOVER")) continue;
-                    var reply = Encoding.UTF8.GetBytes("BETTERLINK " + Engine.Cfg.Port + " " + Engine.Cfg.PcId + " " + Environment.MachineName);
+                    if (!msg.StartsWith("BETTERLINK_DISCOVER") || Down) continue; // nothing to connect to: stay quiet
+                    var reply = Encoding.UTF8.GetBytes("BETTERLINK " + Port + " " + Engine.Cfg.PcId + " " + Environment.MachineName);
                     udp.Send(reply, reply.Length, any);
                 }
                 catch (ObjectDisposedException) { return; }
@@ -76,13 +114,23 @@ namespace BetterLink
             }
         }
 
-        static void AcceptLoop()
+        static void AcceptLoop(TcpListener l)
         {
+            int failures = 0;
             while (true)
             {
                 TcpClient c;
-                try { c = listener.AcceptTcpClient(); }
-                catch { return; }
+                try { c = l.AcceptTcpClient(); failures = 0; }
+                catch
+                {
+                    if (listener != l) return; // replaced by another port
+                    // one failed accept (phone hung up, network reset) must not stop the server
+                    if (++failures < 20) { Thread.Sleep(200); continue; }
+                    lock (startLock) if (listener == l) { listener = null; boundPort = 0; } // reopened by EnsureStarted
+                    try { l.Stop(); } catch { }
+                    return;
+                }
+                Native.NoInherit(c.Client);
                 ThreadPool.QueueUserWorkItem(_ => Handle(c));
             }
         }
@@ -96,7 +144,19 @@ namespace BetterLink
             public string Hdr(string k) { string v; return H.TryGetValue(k, out v) ? v : ""; }
         }
 
-        static string ReadLine(Stream s)
+        /// <summary>One connection: buffered reads, but writes go straight to TLS. (A BufferedStream refuses to
+        /// write while request bytes are still unread, which used to swallow early error answers.)</summary>
+        sealed class Conn
+        {
+            readonly Stream raw, input;
+            public Conn(Stream s) { raw = s; input = new BufferedStream(s, 256 * 1024); }
+            public int ReadByte() { return input.ReadByte(); }
+            public int Read(byte[] b, int off, int n) { return input.Read(b, off, n); }
+            public void Write(byte[] b, int off, int n) { raw.Write(b, off, n); }
+            public void Flush() { raw.Flush(); }
+        }
+
+        static string ReadLine(Conn s)
         {
             var sb = new StringBuilder();
             while (true)
@@ -121,7 +181,7 @@ namespace BetterLink
                 {
                     // TLS only (system default = TLS 1.3/1.2); phones pin this PC's certificate fingerprint
                     ssl.AuthenticateAsServer(Tls.Cert, false, SslProtocols.None, false);
-                    var s = new BufferedStream(ssl, 256 * 1024);
+                    var s = new Conn(ssl);
                     while (true)
                     {
                         var line = ReadLine(s);
@@ -136,9 +196,11 @@ namespace BetterLink
                         while (!string.IsNullOrEmpty(h = ReadLine(s)))
                         {
                             int i = h.IndexOf(':');
+                            if (r.H.Count > 100) return;
                             if (i > 0) r.H[h.Substring(0, i).Trim()] = h.Substring(i + 1).Trim();
                         }
                         long.TryParse(r.Hdr("Content-Length"), out r.Length);
+                        if (r.Length < 0) return;
                         bool keep = Route(r, s);
                         if (!keep || r.Hdr("Connection").Equals("close", StringComparison.OrdinalIgnoreCase)) return;
                     }
@@ -147,19 +209,30 @@ namespace BetterLink
             catch { }
         }
 
-        static void Send(Stream s, int code, string body, bool close = false)
+        static void Send(Conn s, int code, string body, bool close = false)
         {
             var b = Encoding.UTF8.GetBytes(body ?? "");
             string text = code == 200 ? "OK" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 409 ? "Conflict" : code == 503 ? "Unavailable" : "Error";
             var head = "HTTP/1.1 " + code + " " + text + "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " + b.Length +
                        (close ? "\r\nConnection: close" : "") + "\r\n\r\n";
-            var hb = Encoding.ASCII.GetBytes(head);
-            s.Write(hb, 0, hb.Length);
-            s.Write(b, 0, b.Length);
+            var all = new byte[Encoding.ASCII.GetByteCount(head) + b.Length];
+            Encoding.ASCII.GetBytes(head, 0, head.Length, all, 0);
+            Buffer.BlockCopy(b, 0, all, all.Length - b.Length, b.Length);
+            s.Write(all, 0, all.Length);
             s.Flush();
         }
 
-        static byte[] ReadBody(Stream s, long len)
+        /// <summary>Answers with an error before the body was used. The phone reads the answer only after it has sent
+        /// its body, so take a reasonable amount of it first; for more than that, answer and hang up.</summary>
+        static bool Refuse(Req r, Conn s, int code, string body, long unread, long max = 32 * 1024 * 1024)
+        {
+            Skip(s, Math.Min(unread, max));
+            bool all = unread <= max;
+            Send(s, code, body, !all);
+            return all;
+        }
+
+        static byte[] ReadBody(Conn s, long len)
         {
             if (len > 32 * 1024 * 1024) throw new IOException("body too large");
             var buf = new byte[len];
@@ -173,7 +246,7 @@ namespace BetterLink
             return buf;
         }
 
-        static void Skip(Stream s, long len)
+        static void Skip(Conn s, long len)
         {
             var buf = new byte[8192];
             while (len > 0)
@@ -185,23 +258,19 @@ namespace BetterLink
         }
 
         // returns keep-alive
-        static bool Route(Req r, Stream s)
+        static bool Route(Req r, Conn s)
         {
             if (r.Path == "/pair") return Pair(r, s);
 
             var dev = Engine.Cfg.FindByToken(r.Hdr("X-Token"));
-            if (dev == null)
-            {
-                Skip(s, r.Length);
-                Send(s, 401, "unknown device");
-                return true;
-            }
+            if (dev == null) return Refuse(r, s, 401, "unknown device", r.Length, 1024 * 1024);
             Engine.Touch(dev);
 
             switch (r.Path)
             {
                 case "/hello":
                     Skip(s, r.Length);
+                    Engine.NewPass(dev);
                     // relay settings travel only over this pinned TLS channel, to an authenticated phone
                     if (r.H.ContainsKey("X-Push-Dest"))
                     {
@@ -234,8 +303,8 @@ namespace BetterLink
                 case "/upload": return Upload(r, s, dev);
                 case "/end":
                     Skip(s, r.Length);
+                    Engine.EndSession(dev);
                     Send(s, 200, "ok");
-                    Engine.EndSession();
                     return true;
                 default:
                     Skip(s, r.Length);
@@ -245,7 +314,7 @@ namespace BetterLink
         }
 
         /// <summary>GET /push/file (X-Path url-encoded, X-Offset) → file bytes from offset (phone resumes partial copies).</summary>
-        static bool PushFile(Req r, Stream s, Device dev)
+        static bool PushFile(Req r, Conn s, Device dev)
         {
             Skip(s, r.Length);
             if (!Engine.Accepting) { Send(s, 503, Engine.Reason); return true; }
@@ -253,7 +322,10 @@ namespace BetterLink
             if (full == null) { Send(s, 404, "not found"); return true; }
             long off;
             long.TryParse(r.Hdr("X-Offset"), out off);
-            using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 256 * 1024))
+            FileStream file;
+            try { file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 256 * 1024); }
+            catch (Exception e) { Send(s, 500, "cannot read: " + e.Message); return true; } // locked: phone goes on with the next file
+            using (var fs = file)
             {
                 if (off < 0 || off > fs.Length) off = 0;
                 long len = fs.Length - off;
@@ -274,32 +346,38 @@ namespace BetterLink
             return true;
         }
 
-        static bool Pair(Req r, Stream s)
+        static bool Pair(Req r, Conn s)
         {
+            if (r.Length > 64 * 1024) return false;
             Skip(s, r.Length);
             var code = r.Hdr("X-Code");
-            if (PairCode == "" || DateTime.Now > PairCodeExpires || code != PairCode)
+            bool ok;
+            lock (pairLock) // one try at a time, whatever the number of connections; and a code works only once
             {
-                Thread.Sleep(1000); // slow down guessing
-                Send(s, 403, "wrong or expired code");
-                return true;
+                ok = PairCode != "" && DateTime.Now <= PairCodeExpires && code == PairCode;
+                if (ok) PairCode = "";
+                else Thread.Sleep(1000); // slow down guessing
             }
+            if (!ok) { Send(s, 403, "wrong or expired code"); return true; }
             var name = Uri.UnescapeDataString(r.Hdr("X-Device"));
             // same phone pairing again (e.g. first over USB, now Wi-Fi) proves it with a hash of its old token:
             // keep its record, folder and stats. Any other phone — even the same model — gets its own.
             var d = Engine.Cfg.FindByTokenHash(r.Hdr("X-Token-Hash")) ?? Engine.Cfg.AddDevice(name, "");
-            PairCode = ""; // single use
             Send(s, 200, d.Token + "\n" + Engine.Cfg.PcId + "\n" + Environment.MachineName + "\n" + Tls.Fingerprint + "\n");
             Engine.Paired(d);
             return true;
         }
 
-        static bool Check(Req r, Stream s, Device dev)
+        static bool Check(Req r, Conn s, Device dev)
         {
             var body = Encoding.UTF8.GetString(ReadBody(s, r.Length));
             if (!Engine.Accepting) { Send(s, 503, Engine.Reason); return true; }
+            var problem = Store.Problem(dev.Dest);
+            if (problem != null) { Send(s, 503, problem); return true; } // e.g. external drive unplugged: don't make the phone send everything
+            bool tellSkipped = r.Hdr("X-Skip") == "1";
             var ix = Store.Index(dev.Dest);
-            ix.EnsureFresh(TimeSpan.FromMinutes(2));
+            // "Back up now" on the phone: look at the folder as it is, files may have been deleted a moment ago
+            ix.EnsureFresh(r.Hdr("X-Fresh") == "1" ? TimeSpan.Zero : TimeSpan.FromMinutes(2));
             var sb = new StringBuilder();
             int needed = 0; long bytes = 0;
             foreach (var line in body.Split('\n'))
@@ -309,7 +387,12 @@ namespace BetterLink
                 string key = p[0], bucket = p[1], name = p[2];
                 long size;
                 if (!long.TryParse(p[3], out size)) continue;
-                if (Engine.Cfg.IsExcluded(bucket)) continue;
+                if (Engine.Cfg.IsExcluded(bucket))
+                {
+                    // not "already here": the phone must ask again later, in case the folder is allowed by then
+                    if (tellSkipped) sb.Append(key).Append("\t-1\n");
+                    continue;
+                }
                 if (ix.Has(Store.SafeName(name), size)) continue;
                 long off = Store.PartialLength(dev.Dest, bucket, name, size);
                 sb.Append(key).Append('\t').Append(off).Append('\n');
@@ -320,7 +403,7 @@ namespace BetterLink
             return true;
         }
 
-        static bool Upload(Req r, Stream s, Device dev)
+        static bool Upload(Req r, Conn s, Device dev)
         {
             string bucket = Uri.UnescapeDataString(r.Hdr("X-Bucket"));
             string name = Uri.UnescapeDataString(r.Hdr("X-Name"));
@@ -329,41 +412,49 @@ namespace BetterLink
             long.TryParse(r.Hdr("X-Mtime"), out mtime);
             long.TryParse(r.Hdr("X-Offset"), out offset);
 
-            if (!Engine.Accepting) { Send(s, 503, Engine.Reason, true); return false; }
-            if (name.Length == 0 || size < 0 || offset < 0 || offset + r.Length != size) { Send(s, 400, "bad request", true); return false; }
+            if (!Engine.Accepting) return Refuse(r, s, 503, Engine.Reason, r.Length);
+            if (name.Length == 0 || size < 0 || offset < 0 || offset + r.Length != size) return Refuse(r, s, 400, "bad request", r.Length);
 
-            var part = Store.PartialPath(dev.Dest, bucket, name, size);
-            long cur = File.Exists(part) ? new FileInfo(part).Length : 0;
-            if (cur != offset)
+            string part, diskError = null;
+            FileStream fs = null;
+            long remaining = r.Length, reported = 0;
+            try
             {
-                if (offset == 0) cur = 0; // client restarts from scratch
-                else { Send(s, 409, cur.ToString(), true); return false; }
+                part = Store.PartialPath(dev.Dest, bucket, name, size);
+                long cur = File.Exists(part) ? new FileInfo(part).Length : 0;
+                if (cur != offset && offset != 0) return Refuse(r, s, 409, cur.ToString(), r.Length); // offset 0 = client restarts from scratch
+                fs = new FileStream(part, offset == 0 ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1, FileOptions.SequentialScan);
+                fs.Seek(offset, SeekOrigin.Begin);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException)
+            {
+                if (fs != null) fs.Dispose();
+                return Refuse(r, s, 500, e.Message, r.Length); // this file can't be stored; the phone goes on with the others
             }
 
-            var buf = new byte[256 * 1024];
-            long remaining = r.Length;
-            long reported = 0;
-            using (var fs = new FileStream(part, offset == 0 ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1, FileOptions.SequentialScan))
+            using (fs)
             {
-                fs.Seek(offset, SeekOrigin.Begin);
-                fs.SetLength(offset);
+                var buf = new byte[256 * 1024];
                 while (remaining > 0)
                 {
                     int n = s.Read(buf, 0, (int)Math.Min(buf.Length, remaining));
-                    if (n <= 0) { fs.Flush(); return false; } // connection lost -> partial kept for resume
-                    fs.Write(buf, 0, n);
+                    if (n <= 0) return false; // connection lost -> partial kept for resume
                     remaining -= n;
+                    try { fs.Write(buf, 0, n); }
+                    catch (IOException e) { diskError = e.Message; break; } // disk full / drive gone
                     reported += n;
                     if (reported >= 2 * 1024 * 1024)
                     {
-                        Engine.Progress(name, reported); reported = 0;
-                        if (!Engine.Accepting) { fs.Flush(); return false; } // paused mid-file: drop connection, keep partial
+                        Engine.Progress(dev, name, reported); reported = 0;
+                        if (!Engine.Accepting) return false; // paused mid-file: drop connection, keep partial
                     }
                 }
             }
-            if (reported > 0) Engine.Progress(name, reported);
+            if (diskError != null) return Refuse(r, s, 500, diskError, remaining);
+            if (reported > 0) Engine.Progress(dev, name, reported);
 
-            Store.Commit(dev.Dest, part, bucket, name, size, mtime);
+            try { Store.Commit(dev.Dest, part, bucket, name, size, mtime); }
+            catch (Exception e) { Send(s, 500, e.Message); return true; }
             Store.Index(dev.Dest).Add(Store.SafeName(name), size);
             Store.AppendHistory(dev.Name, bucket, name, size);
             Engine.FileDone(dev, size);

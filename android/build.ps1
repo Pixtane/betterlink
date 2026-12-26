@@ -20,7 +20,7 @@ Write-Host "build-tools: $bt`nplatform: $platform"
 & "$bt\aapt2.exe" compile --dir (Join-Path $here 'res') -o "$out\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
 & "$bt\aapt2.exe" link -o "$out\base.apk" -I $jar --manifest (Join-Path $here 'AndroidManifest.xml') `
-    --java "$out\gen" --min-sdk-version 30 --target-sdk-version 34 --version-code 1 --version-name 1.0 "$out\res.zip"
+    --java "$out\gen" --min-sdk-version 30 --target-sdk-version 34 --version-code 2 --version-name 1.0.2 "$out\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 link failed' }
 
 $srcs = (Get-ChildItem (Join-Path $here 'src'), "$out\gen" -Recurse -Filter *.java).FullName
@@ -37,6 +37,7 @@ if ($LASTEXITCODE) { throw 'd8 failed' }
 # add classes.dex to the apk, align, sign
 python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'a'); z.write(sys.argv[2],'classes.dex'); z.close()" "$out\base.apk" "$out\dex\classes.dex"
 & "$bt\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
+if ($LASTEXITCODE) { throw 'zipalign failed' }
 $ks = Join-Path $env:USERPROFILE '.android\debug.keystore'
 if (-not (Test-Path $ks)) {
     New-Item -ItemType Directory -Force (Split-Path $ks) | Out-Null
