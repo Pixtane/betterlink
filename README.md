@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Pixtane/betterlink/releases/latest"><b>Download</b></a> ·
-  <a href="https://relay.karasevych.com/guide">User guide</a> ·
+  <a href="https://betterlink.karasevych.com/guide">User guide</a> ·
   <a href="docs/TECHNICAL.md">Technical guide</a>
 </p>
 
@@ -29,7 +29,7 @@
 2. **Phone:** open the APK and allow your browser or file manager to *install unknown apps*. Then open BetterLink and allow photo access and notifications.
 3. **Pair:** plug the phone in with **USB debugging** on (needs [adb / platform-tools](https://developer.android.com/tools/releases/platform-tools) on the PC), **or** on the same Wi-Fi tap *Pair with PC* and type the 6-digit code from *Phones* in the PC app.
 
-That's it. New photos and videos now arrive on the PC on their own. The [user guide](https://relay.karasevych.com/guide) covers everything else.
+That's it. New photos and videos now arrive on the PC on their own. The [user guide](https://betterlink.karasevych.com/guide) covers everything else.
 
 ## Features
 

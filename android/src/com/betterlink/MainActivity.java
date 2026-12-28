@@ -28,7 +28,7 @@ import java.util.List;
 
 public class MainActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
     private SharedPreferences sp;
-    static final String GUIDE = "https://relay.karasevych.com/guide";
+    static final String GUIDE = "https://betterlink.karasevych.com/guide";
     private static final int PICK_TREE = 5;
     private TextView status, detail, pc, pcSub, pullText, pullSub;
     private ProgressBar progress;

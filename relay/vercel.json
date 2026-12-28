@@ -2,7 +2,27 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
   "cleanUrls": true,
-  "redirects": [{ "source": "/", "destination": "/guide", "permanent": false }],
-  "functions": { "api/*.js": { "maxDuration": 60 } },
-  "crons": [{ "path": "/api/cleanup", "schedule": "17 3 * * *" }]
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "https://betterlink.karasevych.com/guide",
+      "permanent": true
+    },
+    {
+      "source": "/guide",
+      "destination": "https://betterlink.karasevych.com/guide",
+      "permanent": true
+    }
+  ],
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cleanup",
+      "schedule": "17 3 * * *"
+    }
+  ]
 }

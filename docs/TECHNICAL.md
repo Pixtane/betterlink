@@ -1,6 +1,6 @@
 # BetterLink: technical guide
 
-This document is for people who want to know exactly what BetterLink does, audit it, host the relay, or build it from source. The end-user guide is at **https://relay.karasevych.com/guide**.
+This document is for people who want to know exactly what BetterLink does, audit it, host the relay, or build it from source. The end-user guide is at **https://betterlink.karasevych.com/guide**.
 
 - [Architecture](#architecture)
 - [Windows app](#windows-app)
@@ -147,7 +147,7 @@ Optional and self-hosted. Nothing about a relay is built into the apps.
 
 - **Authentication:** every `/api/*` call needs `x-relay-key` equal to `RELAY_KEY` (≥ 32 characters, constant-time compare). Anything else gets 403.
 - **Paths:** limited to opaque ids (`^[A-Za-z0-9_-]{6,64}(/[A-Za-z0-9_.-]{1,80}){0,2}/?$`).
-- **Public pages:** only `/guide` (and `/` → `/guide`) are public.
+- **Public pages:** none. `/` and `/guide` redirect to the user guide at betterlink.karasevych.com/guide.
 
 **Data layout:** `q/<relayId>/<fileId>/<part>`, `q/<relayId>/flag`, `q/<relayId>/done/<fileId>`. `relayId` and `fileId` are random. File names never leave the phone in clear text.
 

@@ -16,7 +16,7 @@ namespace BetterLink
     /// </summary>
     class MainForm : Form
     {
-        public const string GuideUrl = "https://relay.karasevych.com/guide";
+        public const string GuideUrl = "https://betterlink.karasevych.com/guide";
 
         readonly Panel side, content, pageHost;
         readonly Label pageTitle, pageSub, toast;
